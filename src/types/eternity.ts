@@ -5,7 +5,8 @@ export type EternityTab =
   | 'lakshmi'
   | 'documents'
   | 'images'
-  | 'history';
+  | 'history'
+  | 'favorites';
 
 export type BookSeriesCategory =
   | 'bg'
@@ -87,6 +88,10 @@ export interface LakshmiTextItem {
   translation: string;
   commentary: string;
   repeatCount?: string;
+  youtubeId?: string;
+  youtubeUrl?: string;
+  youtubeTitle?: string;
+  audioMp3Url?: string;
   sourcePageUrl?: string;
   sourcePageLabel?: string;
   isUserAdded?: boolean;

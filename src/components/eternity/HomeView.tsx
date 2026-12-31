@@ -4,6 +4,7 @@ import {
   BookOpen,
   FileText,
   Headphones,
+  Heart,
   Image as ImageIcon,
   Landmark,
   Sparkles,
@@ -17,7 +18,10 @@ interface HomeViewProps {
 }
 
 export function HomeView({ onSelectTab, onOpenBhagavadGita }: HomeViewProps) {
-  const { books, audioItems, lakshmiTexts, documents, images, historyArticles } = useEternity();
+  const { books, audioItems, lakshmiTexts, documents, images, historyArticles, bookmarks } = useEternity();
+  const favCount =
+    bookmarks.length +
+    audioItems.filter((a) => a.isUserAdded && !bookmarks.includes(`audio:${a.id}`)).length;
   const [imgFailed, setImgFailed] = useState(false);
 
   const sections: {
@@ -68,6 +72,13 @@ export function HomeView({ onSelectTab, onOpenBhagavadGita }: HomeViewProps) {
       subtitle: 'Биография 1896–1977, семь целей, четыре принципа и словарь',
       meta: `${historyArticles.length} статей`,
       icon: Landmark,
+    },
+    {
+      id: 'favorites',
+      title: 'Избранное и Моя музыка',
+      subtitle: 'Любимые песни, ваши MP3-файлы, книги, мантры, документы и фото в одном месте',
+      meta: `${favCount} сохр.`,
+      icon: Heart,
     },
   ];
 

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, Eye, FileText, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { Download, Eye, FileText, Heart, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
 import { blobGet, formatBytes } from '../../lib/eternityStore';
+import { favKey, isFavorited } from '../../lib/favorites';
 import type { DocumentItem } from '../../types/eternity';
 
 interface DocumentsViewProps {
@@ -23,7 +24,7 @@ function blobToBase64(blob: Blob): Promise<string> {
 }
 
 export function DocumentsView({ highlightId, onNotify }: DocumentsViewProps) {
-  const { documents, addDocumentFile, updateDocumentText, deleteDocument } = useEternity();
+  const { documents, addDocumentFile, updateDocumentText, deleteDocument, bookmarks, toggleBookmark } = useEternity();
 
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -221,6 +222,25 @@ export function DocumentsView({ highlightId, onNotify }: DocumentsViewProps) {
                     className="p-2 bg-sand text-ink hover:bg-rule rounded-lg cursor-pointer"
                   >
                     <Download className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={isFavorited(bookmarks, 'doc', item.id) ? 'Убрать из избранного' : 'В избранное'}
+                    onClick={() => {
+                      const liked = isFavorited(bookmarks, 'doc', item.id);
+                      void toggleBookmark(favKey('doc', item.id));
+                      onNotify(liked ? 'Документ убран из избранного.' : 'Документ добавлен в избранное.');
+                    }}
+                    className={`p-2 rounded-lg cursor-pointer ${
+                      isFavorited(bookmarks, 'doc', item.id)
+                        ? 'text-maroon bg-sand'
+                        : 'text-graphite hover:text-maroon hover:bg-sand'
+                    }`}
+                  >
+                    <Heart
+                      className="w-4 h-4"
+                      fill={isFavorited(bookmarks, 'doc', item.id) ? 'currentColor' : 'none'}
+                    />
                   </button>
                   <button
                     type="button"

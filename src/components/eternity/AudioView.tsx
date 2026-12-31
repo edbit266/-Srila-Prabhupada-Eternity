@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
-import { ExternalLink, Headphones, Music, Pause, Play, Plus, Trash2, Upload, X } from 'lucide-react';
+import { ExternalLink, Headphones, Heart, Music, Pause, Play, Plus, Trash2, Upload, X } from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
+import { favKey, isFavorited } from '../../lib/favorites';
 import type { AudioSection, EternityAudioItem } from '../../types/eternity';
 
 interface AudioViewProps {
@@ -16,7 +17,7 @@ const FILTERS: { id: AudioFilter; label: string }[] = [
   { id: 'lectures', label: 'Лекции Прабхупады' },
   { id: 'lndas', label: 'Лакшми Нараяна Дас' },
   { id: 'lakshmi', label: 'Лакшми-Нараяна (мантры)' },
-  { id: 'user', label: 'Мои MP3' },
+  { id: 'user', label: 'Моя музыка / MP3' },
 ];
 
 export function AudioView({ highlightId, onNotify }: AudioViewProps) {
@@ -29,6 +30,8 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
     addUserAudioFile,
     addUserAudioUrl,
     deleteUserAudio,
+    bookmarks,
+    toggleBookmark,
   } = useEternity();
 
   const [filter, setFilter] = useState<AudioFilter>('all');
@@ -339,6 +342,26 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
                       {item.sourcePageLabel || 'Открыть архив MP3'}
                     </a>
                   )}
+
+                  <button
+                    type="button"
+                    aria-label={isFavorited(bookmarks, 'audio', item.id) ? 'Убрать из избранного' : 'В избранное'}
+                    onClick={() => {
+                      const liked = isFavorited(bookmarks, 'audio', item.id);
+                      void toggleBookmark(favKey('audio', item.id));
+                      onNotify(liked ? 'Убрано из избранного.' : 'Добавлено в «Избранное и Моя музыка».');
+                    }}
+                    className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                      isFavorited(bookmarks, 'audio', item.id)
+                        ? 'text-maroon bg-sand'
+                        : 'text-graphite hover:text-maroon hover:bg-sand'
+                    }`}
+                  >
+                    <Heart
+                      className="w-4 h-4"
+                      fill={isFavorited(bookmarks, 'audio', item.id) ? 'currentColor' : 'none'}
+                    />
+                  </button>
 
                   {item.isUserAdded && (
                     <button

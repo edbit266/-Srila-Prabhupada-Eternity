@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, Image as ImageIcon, Trash2, Upload, X } from 'lucide-react';
+import { Download, Heart, Image as ImageIcon, Trash2, Upload, X } from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
 import { blobGet } from '../../lib/eternityStore';
+import { favKey, isFavorited } from '../../lib/favorites';
 import type { GalleryImageItem } from '../../types/eternity';
 
 interface ImagesViewProps {
@@ -22,11 +23,15 @@ const FILTERS: { id: ImgFilter; label: string }[] = [
 function GalleryCard({
   item,
   highlighted,
+  liked,
+  onToggleFavorite,
   onOpen,
   onDelete,
 }: {
   item: GalleryImageItem;
   highlighted: boolean;
+  liked: boolean;
+  onToggleFavorite: (item: GalleryImageItem) => void;
   onOpen: (item: GalleryImageItem, resolvedUrl: string | null) => void;
   onDelete?: (item: GalleryImageItem) => void;
 }) {
@@ -85,23 +90,35 @@ function GalleryCard({
           </h2>
           {item.caption && <p className="text-xs text-graphite line-clamp-2">{item.caption}</p>}
         </div>
-        {item.isUserAdded && onDelete && (
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
-            aria-label={`Удалить ${item.title}`}
-            onClick={() => onDelete(item)}
-            className="p-1.5 text-graphite hover:text-maroon hover:bg-sand rounded-lg shrink-0 cursor-pointer"
+            aria-label={liked ? 'Убрать из избранного' : 'В избранное'}
+            onClick={() => onToggleFavorite(item)}
+            className={`p-1.5 rounded-lg cursor-pointer ${
+              liked ? 'text-maroon bg-sand' : 'text-graphite hover:text-maroon hover:bg-sand'
+            }`}
           >
-            <Trash2 className="w-4 h-4" />
+            <Heart className="w-4 h-4" fill={liked ? 'currentColor' : 'none'} />
           </button>
-        )}
+          {item.isUserAdded && onDelete && (
+            <button
+              type="button"
+              aria-label={`Удалить ${item.title}`}
+              onClick={() => onDelete(item)}
+              className="p-1.5 text-graphite hover:text-maroon hover:bg-sand rounded-lg shrink-0 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </figcaption>
     </figure>
   );
 }
 
 export function ImagesView({ highlightId, onNotify }: ImagesViewProps) {
-  const { images, addImageFile, deleteImage } = useEternity();
+  const { images, addImageFile, deleteImage, bookmarks, toggleBookmark } = useEternity();
 
   const [filter, setFilter] = useState<ImgFilter>('all');
   const [modalOpen, setModalOpen] = useState(false);
@@ -206,6 +223,12 @@ export function ImagesView({ highlightId, onNotify }: ImagesViewProps) {
               key={im.id}
               item={im}
               highlighted={highlightId === im.id}
+              liked={isFavorited(bookmarks, 'img', im.id)}
+              onToggleFavorite={(item) => {
+                const liked = isFavorited(bookmarks, 'img', item.id);
+                void toggleBookmark(favKey('img', item.id));
+                onNotify(liked ? 'Фото убрано из избранного.' : 'Фото добавлено в избранное.');
+              }}
               onOpen={(item, url) => setLightbox({ item, url })}
               onDelete={(item) => {
                 void deleteImage(item.id);

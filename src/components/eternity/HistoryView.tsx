@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { Heart, Plus, Trash2, X } from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
+import { favKey, isFavorited } from '../../lib/favorites';
 import type { HistoryArticle } from '../../types/eternity';
 
 interface HistoryViewProps {
@@ -28,7 +29,7 @@ const CAT_LABELS: Record<HistoryArticle['category'], string> = {
 };
 
 export function HistoryView({ highlightId, onNotify }: HistoryViewProps) {
-  const { historyArticles, addHistoryArticle, deleteHistoryArticle } = useEternity();
+  const { historyArticles, addHistoryArticle, deleteHistoryArticle, bookmarks, toggleBookmark } = useEternity();
 
   const [filter, setFilter] = useState<HistoryFilter>('all');
   const [imgFailed, setImgFailed] = useState(false);
@@ -165,19 +166,40 @@ export function HistoryView({ highlightId, onNotify }: HistoryViewProps) {
                   <p className="text-sm text-graphite italic">{art.subtitle}</p>
                 </div>
 
-                {art.isUserAdded && (
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    aria-label={`Удалить ${art.title}`}
+                    aria-label={isFavorited(bookmarks, 'hist', art.id) ? 'Убрать из избранного' : 'В избранное'}
                     onClick={() => {
-                      void deleteHistoryArticle(art.id);
-                      onNotify('Статья удалена.');
+                      const liked = isFavorited(bookmarks, 'hist', art.id);
+                      void toggleBookmark(favKey('hist', art.id));
+                      onNotify(liked ? 'Статья убрана из избранного.' : 'Статья добавлена в избранное.');
                     }}
-                    className="p-2 text-graphite hover:text-maroon hover:bg-sand rounded-lg cursor-pointer shrink-0"
+                    className={`p-2 rounded-lg cursor-pointer ${
+                      isFavorited(bookmarks, 'hist', art.id)
+                        ? 'text-maroon bg-sand'
+                        : 'text-graphite hover:text-maroon hover:bg-sand'
+                    }`}
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Heart
+                      className="w-4 h-4"
+                      fill={isFavorited(bookmarks, 'hist', art.id) ? 'currentColor' : 'none'}
+                    />
                   </button>
-                )}
+                  {art.isUserAdded && (
+                    <button
+                      type="button"
+                      aria-label={`Удалить ${art.title}`}
+                      onClick={() => {
+                        void deleteHistoryArticle(art.id);
+                        onNotify('Статья удалена.');
+                      }}
+                      className="p-2 text-graphite hover:text-maroon hover:bg-sand rounded-lg cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-4 text-base text-ink leading-[1.72] prose-measure">

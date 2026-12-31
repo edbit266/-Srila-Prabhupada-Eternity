@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bookmark, BookOpen, FileText, Plus, Upload, X } from 'lucide-react';
+import { BookOpen, FileText, Heart, Plus, Upload, X } from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
 import { parseBookUpload } from '../../lib/eternityFileParser';
+import { favKey, isFavorited } from '../../lib/favorites';
 import { BookReader } from './BookReader';
 import type { BookSeriesCategory, EternityBookVolume } from '../../types/eternity';
 
@@ -296,7 +297,7 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {visibleBooks.map((book) => {
-                const bookmarked = bookmarks.includes(book.id);
+                const bookmarked = isFavorited(bookmarks, 'book', book.id);
                 const savedPos = readingPositions[book.id];
                 return (
                   <article
@@ -311,16 +312,18 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
                         </span>
                         <button
                           type="button"
-                          aria-label={bookmarked ? 'Убрать из закладок' : 'Добавить в закладки'}
+                          aria-label={bookmarked ? 'Убрать из избранного' : 'Добавить в избранное'}
                           onClick={(e) => {
                             e.stopPropagation();
-                            void toggleBookmark(book.id);
+                            const key = bookmarks.includes(book.id) ? book.id : favKey('book', book.id);
+                            void toggleBookmark(key);
+                            onNotify(bookmarked ? 'Убрано из избранного.' : 'Книга добавлена в избранное.');
                           }}
                           className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-                            bookmarked ? 'text-saffron bg-sand' : 'text-graphite hover:bg-sand'
+                            bookmarked ? 'text-maroon bg-sand' : 'text-graphite hover:bg-sand'
                           }`}
                         >
-                          <Bookmark className="w-3.5 h-3.5" fill={bookmarked ? 'currentColor' : 'none'} />
+                          <Heart className="w-4 h-4" fill={bookmarked ? 'currentColor' : 'none'} />
                         </button>
                       </div>
 

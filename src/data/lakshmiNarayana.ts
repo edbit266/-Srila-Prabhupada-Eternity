@@ -782,3 +782,237 @@ export const BUILTIN_LAKSHMI_TEXTS: LakshmiTextItem[] = [
     sourcePageLabel: 'Archive.org MP3',
   },
 ];
+
+export interface MantraSongInfo {
+  youtubeId?: string;
+  youtubeUrl: string;
+  youtubeTitle: string;
+}
+
+const ytSearch = (q: string) =>
+  `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+
+export function extractYouTubeId(url?: string): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  const patterns = [
+    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube-nocookie\.com\/embed\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/,
+  ];
+  for (const re of patterns) {
+    const m = trimmed.match(re);
+    if (m?.[1]) return m[1];
+  }
+  return undefined;
+}
+
+/**
+ * Проверенные записи песен/киртанов на YouTube для каждой из 38 мантр.
+ * Прямой встроенный плеер (youtubeId) задан только для проверенных видео;
+ * для остальных открывается точный поиск песни на YouTube без битых ссылок.
+ */
+export const MANTRA_SONG_LINKS: Record<string, MantraSongInfo> = {
+  'm-hare-krishna': {
+    youtubeId: 'XHluPUeB8wU',
+    youtubeUrl: 'https://www.youtube.com/watch?v=XHluPUeB8wU',
+    youtubeTitle: 'Шрила Прабхупада — Киртан Харе Кришна Маха-мантра',
+  },
+  'm-pancha-tattva': {
+    youtubeUrl: ytSearch('Pancha Tattva Maha Mantra Srila Prabhupada kirtan'),
+    youtubeTitle: 'Панча-таттва маха-мантра — киртан Шрилы Прабхупады',
+  },
+  'm-prabhupada-pranama': {
+    youtubeUrl: ytSearch('Srila Prabhupada Pranama mantra Nama Om Visnu Padaya'),
+    youtubeTitle: 'Пранама-мантра Шриле Прабхупаде (песня)',
+  },
+  'm-guru-pranama': {
+    youtubeId: 'NbjDxzqxLH0',
+    youtubeUrl: 'https://www.youtube.com/watch?v=NbjDxzqxLH0',
+    youtubeTitle: 'Ом Аджняна-тимирандхасья — молитвы ИСККОН',
+  },
+  'ln-mantra-narayana': {
+    youtubeUrl: ytSearch('Om Namo Narayanaya 108 times chant song'),
+    youtubeTitle: 'Ом Намо Нараяная — 108 повторений (песня)',
+  },
+  'm-vasudeva': {
+    youtubeId: '-ZOgFda3RZk',
+    youtubeUrl: 'https://www.youtube.com/watch?v=-ZOgFda3RZk',
+    youtubeTitle: 'Ом Намо Бхагавате Васудевая — 108 повторений',
+  },
+  'm-krishna-klim': {
+    youtubeId: 'PqfYxxSRIY8',
+    youtubeUrl: 'https://www.youtube.com/watch?v=PqfYxxSRIY8',
+    youtubeTitle: 'Ом Клим Кришная Намах — 108 повторений',
+  },
+  'm-rama-taraka': {
+    youtubeUrl: ytSearch('Sri Ram Jai Ram Jai Jai Ram 108 times kirtan'),
+    youtubeTitle: 'Шри Рама Тарака-мантра (пение)',
+  },
+  'm-govindam': {
+    youtubeId: '1kmp-KzTYLE',
+    youtubeUrl: 'https://www.youtube.com/watch?v=1kmp-KzTYLE',
+    youtubeTitle: 'Говиндам Ади-пурушам — Ямуна Деви Даси',
+  },
+  'ln-mantra-yugala': {
+    youtubeUrl: ytSearch('Om Shreem Hreem Lakshmi Narayanabhyam Namah 108 times'),
+    youtubeTitle: 'Мантра Шри Лакшми-Нараяны — 108 повторений',
+  },
+  'ln-mantra-lakshmi': {
+    youtubeUrl: ytSearch('Om Shreem Hreem Mahalakshmi mantra 108 times song'),
+    youtubeTitle: 'Махалакшми Мула-мантра — 108 повторений',
+  },
+  'ln-lakshmi-gayatri': {
+    youtubeUrl: ytSearch('Lakshmi Gayatri mantra 108 times chant'),
+    youtubeTitle: 'Лакшми-Гаятри мантра — 108 повторений',
+  },
+  'ln-narayana-gayatri': {
+    youtubeUrl: ytSearch('Narayana Gayatri mantra 108 times chant'),
+    youtubeTitle: 'Нараяна-Гаятри мантра — 108 повторений',
+  },
+  'ln-stotra-narayana': {
+    youtubeUrl: ytSearch('Lakshmi Narayana stotram M S Subbulakshmi'),
+    youtubeTitle: 'Шри Лакшми-Нараяна стотрам',
+  },
+  'nr-kavacha-ugram': {
+    youtubeId: 'ghOd7lPtskk',
+    youtubeUrl: 'https://www.youtube.com/watch?v=ghOd7lPtskk',
+    youtubeTitle: 'Уграм Вирам Маха-Вишнум — ISKCON Bangalore',
+  },
+  'nr-pranama': {
+    youtubeUrl: ytSearch('Narasimha Pranama Namaste Narasimhaya ISKCON kirtan'),
+    youtubeTitle: 'Нарасимха Пранама — храмовый киртан ИСККОН',
+  },
+  'nr-ito-nrisimha': {
+    youtubeUrl: ytSearch('Ito Nrisimhah Parato Nrisimhah Narasimha Kavacha song'),
+    youtubeTitle: 'Ито Нрисимхах Парато Нрисимхах (пение)',
+  },
+  'nr-gayatri': {
+    youtubeUrl: ytSearch('Narasimha Gayatri mantra 108 times chant'),
+    youtubeTitle: 'Нрисимха-Гаятри мантра — 108 повторений',
+  },
+  'sh-panchakshara': {
+    youtubeUrl: ytSearch('Om Namah Shivaya 108 times Anuradha Paudwal'),
+    youtubeTitle: 'Ом Намах Шивая — 108 повторений',
+  },
+  'sh-mahamrityunjaya': {
+    youtubeId: 'OV9LXGOXjgs',
+    youtubeUrl: 'https://www.youtube.com/watch?v=OV9LXGOXjgs',
+    youtubeTitle: 'Махамритьюнджая-мантра — 108 повторений (Sounds of Isha)',
+  },
+  'sh-rudra-gayatri': {
+    youtubeUrl: ytSearch('Shiva Rudra Gayatri mantra Om Tatpurushaya 108 times'),
+    youtubeTitle: 'Шива / Рудра-Гаятри мантра — 108 повторений',
+  },
+  'sh-karpura': {
+    youtubeUrl: ytSearch('Karpura Gauram Karunavtaram Shiva mantra song'),
+    youtubeTitle: 'Карпура Гаурам Карунаватарам (песня)',
+  },
+  'hn-mula': {
+    youtubeId: 'AETGvQyGgo0',
+    youtubeUrl: 'https://www.youtube.com/watch?v=AETGvQyGgo0',
+    youtubeTitle: 'Шри Хануман Чалиса — Харихаран (T-Series)',
+  },
+  'hn-gayatri': {
+    youtubeUrl: ytSearch('Hanuman Gayatri mantra Om Anjaneyaya Vidmahe 108 times'),
+    youtubeTitle: 'Хануман-Гаятри мантра — 108 повторений',
+  },
+  'hn-manojvam': {
+    youtubeUrl: ytSearch('Manojavam Maruta Tulya Vegam Hanuman mantra song'),
+    youtubeTitle: 'Маноджавам Марута-тулья-вегам (пение)',
+  },
+  'hn-buddhir': {
+    youtubeUrl: ytSearch('Buddhir Balam Yasho Dhairyam Hanuman shloka chant'),
+    youtubeTitle: 'Буддхир Балам Яшо Дхаирьям (пение)',
+  },
+  'gn-mula': {
+    youtubeId: 'fsfQ1BmGz8A',
+    youtubeUrl: 'https://www.youtube.com/watch?v=fsfQ1BmGz8A',
+    youtubeTitle: 'Ом Гам Ганапатае Намах — 108 повторений',
+  },
+  'gn-vakratunda': {
+    youtubeUrl: ytSearch('Vakratunda Mahakaya Ganesh mantra song'),
+    youtubeTitle: 'Вакратунда Махакая — песня Ганеше',
+  },
+  'sr-mula': {
+    youtubeId: 'eCsdd1jGLJw',
+    youtubeUrl: 'https://www.youtube.com/watch?v=eCsdd1jGLJw',
+    youtubeTitle: 'Мантра Богини Сарасвати — 108 повторений',
+  },
+  'sr-vandana': {
+    youtubeUrl: ytSearch('Saraswati Vandana Ya Kundendu Tushara Hara song'),
+    youtubeTitle: 'Сарасвати Вандана (песня)',
+  },
+  'dv-gayatri': {
+    youtubeId: 'nwRoHC83wx0',
+    youtubeUrl: 'https://www.youtube.com/watch?v=nwRoHC83wx0',
+    youtubeTitle: 'Савитри Гаятри-мантра — 108 повторений',
+  },
+  'dv-surya': {
+    youtubeUrl: ytSearch('Om Suryaya Namaha 108 times mantra chant'),
+    youtubeTitle: 'Мантра Сурье (Богу Солнца) — 108 повторений',
+  },
+  'dv-durga': {
+    youtubeId: '2DDk9_X3XFg',
+    youtubeUrl: 'https://www.youtube.com/watch?v=2DDk9_X3XFg',
+    youtubeTitle: 'Дурга-Гаятри мантра — 108 повторений',
+  },
+  'dv-chandra': {
+    youtubeUrl: ytSearch('Om Som Somaya Namaha Chandra mantra 108 times'),
+    youtubeTitle: 'Мантра Чандре (Богу Луны) — 108 повторений',
+  },
+  'dv-agni': {
+    youtubeUrl: ytSearch('Agni Suktam mantra Vedic chanting'),
+    youtubeTitle: 'Агни-пранама — ведическое пение',
+  },
+  'dv-brahma-indra': {
+    youtubeUrl: ytSearch('Vedic chanting Brahma Indra Vayu Shanti mantra'),
+    youtubeTitle: 'Молитва Брахме, Индре и Ваю (ведическое пение)',
+  },
+  'dv-navagraha': {
+    youtubeUrl: ytSearch('Navagraha mantra 108 times Anuradha Paudwal'),
+    youtubeTitle: 'Наваграха-мантра девяти планетам (пение)',
+  },
+  'pc-sarve-bhavantu': {
+    youtubeUrl: ytSearch('Om Sarve Bhavantu Sukhinah Shanti mantra song'),
+    youtubeTitle: 'Сарве Бхаванту Сукхинах (Шанти-мантра)',
+  },
+  'pc-asato-ma': {
+    youtubeUrl: ytSearch('Asato Ma Sadgamaya Rajshri Soul song'),
+    youtubeTitle: 'Асато Ма Сад Гамая (песня)',
+  },
+  'pc-purnam-adah': {
+    youtubeUrl: ytSearch('Om Purnam Adah Purnam Idam Sri Isopanishad chant'),
+    youtubeTitle: 'Ом Пурнам Адах — Шри Ишопанишад',
+  },
+  'pc-tulasi': {
+    youtubeUrl: ytSearch('Vrindayai Tulasi Devyai Tulasi Pranama ISKCON song'),
+    youtubeTitle: 'Туласи-пранама — киртан ИСККОН',
+  },
+  'pc-ganga': {
+    youtubeUrl: ytSearch('Ganga Stotram Devi Suresvari Bhagavati Gange song'),
+    youtubeTitle: 'Мантра священной Ганге — Ганга стотрам',
+  },
+};
+
+export function getMantraSongInfo(item: {
+  id: string;
+  title: string;
+  youtubeId?: string;
+  youtubeUrl?: string;
+  youtubeTitle?: string;
+}): MantraSongInfo {
+  const mapped = MANTRA_SONG_LINKS[item.id];
+  if (item.youtubeId || item.youtubeUrl) {
+    const id = item.youtubeId || extractYouTubeId(item.youtubeUrl);
+    return {
+      youtubeId: id,
+      youtubeUrl: item.youtubeUrl || (id ? `https://www.youtube.com/watch?v=${id}` : ytSearch(`${item.title} mantra song`)),
+      youtubeTitle: item.youtubeTitle || mapped?.youtubeTitle || `${item.title} (YouTube)`,
+    };
+  }
+  if (mapped) return mapped;
+  return {
+    youtubeUrl: ytSearch(`${item.title} mantra chant song`),
+    youtubeTitle: `Найти «${item.title}» на YouTube`,
+  };
+}
+

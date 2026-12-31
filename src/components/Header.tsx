@@ -1,4 +1,4 @@
-import { LogIn, LogOut, Moon, RefreshCw, Sun } from 'lucide-react';
+import { Heart, LogIn, LogOut, Moon, RefreshCw, Sun } from 'lucide-react';
 import { useEternity } from '../context/EternityContext';
 import type { EternityTab } from '../types/eternity';
 
@@ -16,10 +16,14 @@ const TAB_TITLES: Record<EternityTab, string> = {
   documents: 'Документы',
   images: 'Галерея',
   history: 'История и ИСККОН',
+  favorites: 'Избранное и Моя музыка',
 };
 
 export function Header({ activeTab, onSelectTab, onOpenUpdates }: HeaderProps) {
-  const { user, isSigningIn, signIn, signOutUser, theme, toggleTheme } = useEternity();
+  const { user, isSigningIn, signIn, signOutUser, theme, toggleTheme, bookmarks, audioItems } = useEternity();
+  const favCount =
+    bookmarks.length +
+    audioItems.filter((a) => a.isUserAdded && !bookmarks.includes(`audio:${a.id}`)).length;
 
   return (
     <header className="sticky top-0 z-30 h-16 bg-paper/95 backdrop-blur-md border-b border-rule">
@@ -45,6 +49,27 @@ export function Header({ activeTab, onSelectTab, onOpenUpdates }: HeaderProps) {
         </span>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => onSelectTab('favorites')}
+            aria-label="Избранное и Моя музыка"
+            title="Избранное и Моя музыка"
+            className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'favorites'
+                ? 'bg-maroon-solid text-on-accent'
+                : 'text-ink bg-sand hover:bg-rule'
+            }`}
+          >
+            <Heart
+              className={`w-3.5 h-3.5 ${activeTab === 'favorites' ? 'text-on-accent fill-current' : 'text-maroon'}`}
+              fill={favCount > 0 ? 'currentColor' : 'none'}
+            />
+            <span className="hidden md:inline">Избранное</span>
+            {favCount > 0 && (
+              <span className="font-mono-tabular text-[11px]">{favCount}</span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={toggleTheme}

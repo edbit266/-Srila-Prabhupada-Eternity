@@ -10,6 +10,7 @@ import { LakshmiView } from './components/eternity/LakshmiView';
 import { DocumentsView } from './components/eternity/DocumentsView';
 import { ImagesView } from './components/eternity/ImagesView';
 import { HistoryView } from './components/eternity/HistoryView';
+import { FavoritesView } from './components/eternity/FavoritesView';
 import { AudioPlayerBar } from './components/eternity/AudioPlayerBar';
 import { BottomDockNav } from './components/eternity/BottomDockNav';
 import { UpdateModal } from './components/eternity/UpdateModal';
@@ -93,6 +94,13 @@ function EternityShell() {
             )}
             {activeTab === 'history' && (
               <HistoryView highlightId={activeHighlight} onNotify={notify} />
+            )}
+            {activeTab === 'favorites' && (
+              <FavoritesView
+                onNavigateToHit={handleNavigateToHit}
+                onSelectTab={handleSelectTab}
+                onNotify={notify}
+              />
             )}
           </>
         )}
