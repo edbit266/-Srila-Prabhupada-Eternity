@@ -1,0 +1,94 @@
+import { Pause, Play, X } from 'lucide-react';
+import { useEternity } from '../../context/EternityContext';
+
+function formatTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00';
+  const total = Math.floor(sec);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+const RATES = [0.75, 1, 1.25, 1.5, 2];
+
+export function AudioPlayerBar() {
+  const {
+    currentAudio,
+    isPlaying,
+    audioTime,
+    audioDuration,
+    playbackRate,
+    togglePlayPause,
+    seekAudio,
+    setPlaybackRate,
+    closeAudioPlayer,
+  } = useEternity();
+
+  if (!currentAudio) return null;
+
+  return (
+    <div
+      role="region"
+      aria-label="Аудиоплеер"
+      className="fixed bottom-[112px] sm:bottom-[104px] left-0 right-0 z-30 px-3 sm:px-6 pointer-events-none"
+    >
+      <div className="max-w-4xl mx-auto pointer-events-auto rounded-xl bg-player text-on-accent border border-player-border shadow-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={togglePlayPause}
+            aria-label={isPlaying ? 'Пауза' : 'Воспроизвести'}
+            className="w-10 h-10 rounded-full bg-saffron-solid text-on-accent hover:bg-saffron-hover inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+          >
+            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+          </button>
+
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium truncate text-on-accent">{currentAudio.title}</p>
+            <div className="flex items-center gap-2 mt-1">
+              <span className="text-[11px] font-mono-tabular text-player-muted shrink-0">
+                {formatTime(audioTime)}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={audioDuration > 0 ? audioDuration : 100}
+                step={1}
+                value={audioDuration > 0 ? Math.min(audioTime, audioDuration) : 0}
+                onChange={(e) => seekAudio(Number(e.target.value))}
+                aria-label="Перемотка аудиозаписи"
+                className="w-full accent-[#D97736] h-1 cursor-pointer"
+              />
+              <span className="text-[11px] font-mono-tabular text-player-muted shrink-0">
+                {formatTime(audioDuration)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 shrink-0">
+          <select
+            value={playbackRate}
+            onChange={(e) => setPlaybackRate(Number(e.target.value))}
+            aria-label="Скорость воспроизведения"
+            className="px-2 py-1 text-xs font-mono-tabular bg-player-border text-on-accent border border-rule rounded-md cursor-pointer"
+          >
+            {RATES.map((r) => (
+              <option key={r} value={r}>
+                {r}×
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={closeAudioPlayer}
+            aria-label="Закрыть плеер"
+            className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-player-muted hover:text-white hover:bg-player-border cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

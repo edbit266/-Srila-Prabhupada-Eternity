@@ -1,0 +1,143 @@
+import { useCallback, useEffect, useState } from 'react';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { Header } from './components/Header';
+import { OfflineBanner } from './components/OfflineBanner';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { HomeView } from './components/eternity/HomeView';
+import { BooksView } from './components/eternity/BooksView';
+import { AudioView } from './components/eternity/AudioView';
+import { LakshmiView } from './components/eternity/LakshmiView';
+import { DocumentsView } from './components/eternity/DocumentsView';
+import { ImagesView } from './components/eternity/ImagesView';
+import { HistoryView } from './components/eternity/HistoryView';
+import { AudioPlayerBar } from './components/eternity/AudioPlayerBar';
+import { BottomDockNav } from './components/eternity/BottomDockNav';
+import { UpdateModal } from './components/eternity/UpdateModal';
+import { EternityProvider, useEternity } from './context/EternityContext';
+import type { EternityTab } from './types/eternity';
+
+function EternityShell() {
+  const { ready, currentAudio } = useEternity();
+  const [activeTab, setActiveTab] = useState<EternityTab>('home');
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [pendingTarget, setPendingTarget] = useState<{ tab: EternityTab; id: string } | null>(null);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 3600);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  const handleSelectTab = (tab: EternityTab) => {
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleNavigateToHit = (tab: EternityTab, targetId: string) => {
+    setPendingTarget({ tab, id: targetId });
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const activeHighlight = pendingTarget && pendingTarget.tab === activeTab ? pendingTarget.id : null;
+
+  return (
+    <div className="min-h-screen vedic-canvas text-ink flex flex-col">
+      <Header
+        activeTab={activeTab}
+        onSelectTab={handleSelectTab}
+        onOpenUpdates={() => setUpdateOpen(true)}
+      />
+      <OfflineBanner />
+
+      <main
+        className={`flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-8 sm:pt-10 ${
+          currentAudio ? 'pb-48 sm:pb-44' : 'pb-36 sm:pb-32'
+        }`}
+      >
+        {!ready ? (
+          <div className="py-24 text-center text-sm text-graphite">
+            Загрузка офлайн-библиотеки…
+          </div>
+        ) : (
+          <>
+            {activeTab === 'home' && (
+              <HomeView
+                onSelectTab={handleSelectTab}
+                onOpenBhagavadGita={() => handleNavigateToHit('books', 'bg-as-it-is')}
+              />
+            )}
+            {activeTab === 'books' && (
+              <BooksView
+                openBookId={activeHighlight}
+                onClearOpenBook={() => setPendingTarget(null)}
+                onNotify={notify}
+              />
+            )}
+            {activeTab === 'audio' && (
+              <AudioView highlightId={activeHighlight} onNotify={notify} />
+            )}
+            {activeTab === 'lakshmi' && (
+              <LakshmiView highlightId={activeHighlight} onNotify={notify} />
+            )}
+            {activeTab === 'documents' && (
+              <DocumentsView highlightId={activeHighlight} onNotify={notify} />
+            )}
+            {activeTab === 'images' && (
+              <ImagesView highlightId={activeHighlight} onNotify={notify} />
+            )}
+            {activeTab === 'history' && (
+              <HistoryView highlightId={activeHighlight} onNotify={notify} />
+            )}
+          </>
+        )}
+
+        <footer className="mt-16 pt-6 border-t border-rule flex flex-wrap items-center justify-between gap-4 text-xs text-graphite">
+          <span>Шрила Прабхупада Вечность · Офлайн-архив книг, аудио и истории ИСККОН</span>
+          <div className="flex items-center gap-4">
+            <PWAInstallButton variant="footer" />
+            <button
+              type="button"
+              onClick={() => setUpdateOpen(true)}
+              className="text-saffron hover:underline cursor-pointer whitespace-nowrap"
+            >
+              Обновление по воздуху / JSON
+            </button>
+          </div>
+        </footer>
+      </main>
+
+      <AudioPlayerBar />
+      <BottomDockNav
+        activeTab={activeTab}
+        onSelectTab={handleSelectTab}
+        onNavigateToHit={handleNavigateToHit}
+      />
+      <UpdateModal open={updateOpen} onClose={() => setUpdateOpen(false)} onNotify={notify} />
+
+      {toast && (
+        <div
+          role="status"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] px-4 py-2.5 text-xs font-medium bg-player text-on-accent rounded-lg shadow-xl border border-player-border"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <EternityProvider>
+        <EternityShell />
+      </EternityProvider>
+    </ErrorBoundary>
+  );
+}

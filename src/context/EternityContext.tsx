@@ -1,0 +1,978 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { auth, db, googleProvider, testConnection } from '../lib/firebase';
+import { blobDelete, blobGet, blobSet, kvGet, kvSet } from '../lib/eternityStore';
+import { BUILTIN_BOOKS } from '../data/eternityBooks';
+import { BUILTIN_AUDIO_ITEMS } from '../data/eternityAudio';
+import { BUILTIN_LAKSHMI_TEXTS } from '../data/lakshmiNarayana';
+import { BUILTIN_HISTORY_ARTICLES } from '../data/prabhupadaHistory';
+import type {
+  AudioSection,
+  DocumentItem,
+  EternityAudioItem,
+  EternityBackupPayload,
+  EternityBookVolume,
+  GalleryImageItem,
+  HistoryArticle,
+  LakshmiTextItem,
+  ReadingPosition,
+  SavedSearchEntry,
+} from '../types/eternity';
+
+const DEFAULT_GALLERY_IMAGES: GalleryImageItem[] = [
+  {
+    id: 'builtin-img-meadow',
+    title: 'Шрила Прабхупада на утренней поляне',
+    caption: 'Безмятежное размышление под сенью деревьев у лотосового пруда.',
+    category: 'prabhupada',
+    categoryLabel: 'Шрила Прабхупада',
+    srcUrl: '/src/assets/images/prabhupada_meadow_welcome_1798741499233.jpg',
+    hasLocalBlob: false,
+    addedAtMs: 0,
+  },
+  {
+    id: 'builtin-img-hero',
+    title: 'Светильник и священное писание на рассвете',
+    caption: 'Утреннее чтение «Бхагавад-гиты» и «Шримад-Бхагаватам» с туласи и цветами жасмина.',
+    category: 'prabhupada',
+    categoryLabel: 'Шрила Прабхупада',
+    srcUrl: '/src/assets/images/hero_prabhupada_eternity_1798739827310.jpg',
+    hasLocalBlob: false,
+    addedAtMs: 1,
+  },
+  {
+    id: 'builtin-img-books',
+    title: 'Собрание томов ББТ',
+    caption: 'Классические тома ведической литературы: от «Бхагавад-гиты» до всех песен «Шримад-Бхагаватам».',
+    category: 'iskcon',
+    categoryLabel: 'ИСККОН и книги',
+    srcUrl: '/src/assets/images/books_bhagavatam_shelf_1798739828651.jpg',
+    hasLocalBlob: false,
+    addedAtMs: 2,
+  },
+  {
+    id: 'builtin-img-audio',
+    title: 'Фисгармония и караталы для киртана',
+    caption: 'Традиционное звучание вечернего и утреннего бхаджана.',
+    category: 'prabhupada',
+    categoryLabel: 'Шрила Прабхупада',
+    srcUrl: '/src/assets/images/audio_harmonium_tanpura_1798739826675.jpg',
+    hasLocalBlob: false,
+    addedAtMs: 3,
+  },
+  {
+    id: 'builtin-img-lotus',
+    title: 'Священный лотос Шри Лакшми-Нараяны',
+    caption: 'Символ духовной чистоты, безмятежности и милости Вайкунтхи.',
+    category: 'lakshmi',
+    categoryLabel: 'Лакшми-Нараяна',
+    srcUrl: '/src/assets/images/lakshmi_narayana_lotus_1798739827555.jpg',
+    hasLocalBlob: false,
+    addedAtMs: 4,
+  },
+  {
+    id: 'builtin-img-courtyard',
+    title: 'Двор храма на рассвете',
+    caption: 'Тихая утренняя атмосфера дхамы и преемственности духовной культуры.',
+    category: 'iskcon',
+    categoryLabel: 'ИСККОН и храмы',
+    srcUrl: '/src/assets/images/history_heritage_courtyard_1798739827985.jpg',
+    hasLocalBlob: false,
+    addedAtMs: 5,
+  },
+];
+
+interface EternityContextValue {
+  ready: boolean;
+  user: User | null;
+  isSigningIn: boolean;
+  signIn: () => Promise<void>;
+  signOutUser: () => Promise<void>;
+
+  theme: 'light' | 'dark';
+  toggleTheme: () => void;
+
+  books: EternityBookVolume[];
+  audioItems: EternityAudioItem[];
+  lakshmiTexts: LakshmiTextItem[];
+  documents: DocumentItem[];
+  images: GalleryImageItem[];
+  historyArticles: HistoryArticle[];
+  searchHistory: SavedSearchEntry[];
+  bookmarks: string[];
+  readingProgress: Record<string, number>;
+  readingPositions: Record<string, ReadingPosition>;
+
+  // Audio player state
+  currentAudio: EternityAudioItem | null;
+  isPlaying: boolean;
+  audioTime: number;
+  audioDuration: number;
+  playbackRate: number;
+  playAudioItem: (item: EternityAudioItem) => Promise<void>;
+  togglePlayPause: () => void;
+  seekAudio: (sec: number) => void;
+  setPlaybackRate: (rate: number) => void;
+  closeAudioPlayer: () => void;
+
+  // Mutations
+  addUserBook: (book: EternityBookVolume, pdfBlob?: Blob) => Promise<void>;
+  deleteUserBook: (bookId: string) => Promise<void>;
+  setBookProgress: (bookId: string, pct: number) => Promise<void>;
+  setBookPosition: (bookId: string, pos: ReadingPosition, totalChapters: number) => Promise<void>;
+  toggleBookmark: (id: string) => Promise<void>;
+
+  addUserAudioFile: (
+    file: File,
+    meta: { title: string; artistOrSpeaker: string; series: string; section: AudioSection; description: string }
+  ) => Promise<EternityAudioItem>;
+  addUserAudioUrl: (
+    meta: { title: string; artistOrSpeaker: string; series: string; section: AudioSection; description: string; audioUrl: string }
+  ) => Promise<EternityAudioItem>;
+  deleteUserAudio: (audioId: string) => Promise<void>;
+
+  addLakshmiText: (item: Omit<LakshmiTextItem, 'id' | 'isUserAdded' | 'addedAtMs'>) => Promise<void>;
+  deleteLakshmiText: (id: string) => Promise<void>;
+
+  addDocumentFile: (file: File, title: string, category: string, description: string) => Promise<DocumentItem>;
+  updateDocumentText: (docId: string, extractedText: string) => Promise<void>;
+  deleteDocument: (docId: string) => Promise<void>;
+
+  addImageFile: (file: File, title: string, caption: string, category: GalleryImageItem['category']) => Promise<GalleryImageItem>;
+  deleteImage: (imageId: string) => Promise<void>;
+
+  addHistoryArticle: (item: Omit<HistoryArticle, 'id' | 'isUserAdded' | 'addedAtMs'>) => Promise<void>;
+  deleteHistoryArticle: (id: string) => Promise<void>;
+
+  recordSearchQuery: (query: string, hitsCount: number) => Promise<void>;
+  togglePinSearch: (id: string) => Promise<void>;
+  deleteSearchEntry: (id: string) => Promise<void>;
+  clearSearchHistory: () => Promise<void>;
+
+  // Updates (OTA & JSON)
+  buildBackupPayload: () => EternityBackupPayload;
+  exportJsonBackup: () => void;
+  importJsonBackup: (payload: EternityBackupPayload) => Promise<{ added: number }>;
+  checkForOtaUpdate: () => Promise<'updated' | 'up-to-date' | 'unavailable'>;
+  syncCloudSnapshot: () => Promise<boolean>;
+}
+
+const EternityContext = createContext<EternityContextValue | null>(null);
+
+const K_USER_BOOKS = 'et_user_books';
+const K_USER_AUDIO = 'et_user_audio';
+const K_USER_LAKSHMI = 'et_user_lakshmi';
+const K_DOCS = 'et_documents';
+const K_USER_IMAGES = 'et_user_images';
+const K_USER_HISTORY = 'et_user_history';
+const K_SEARCH_HISTORY = 'et_search_history';
+const K_BOOKMARKS = 'et_bookmarks';
+const K_PROGRESS = 'et_progress';
+const K_POSITIONS = 'et_reading_positions';
+
+const SECTION_LABELS: Record<AudioSection, string> = {
+  music: 'Музыка и киртаны',
+  lectures: 'Лекции Шрилы Прабхупады',
+  lndas: 'Лакшми Нараяна Дас',
+  lakshmi: 'Лакшми-Нараяна',
+  user: 'Мои аудиофайлы',
+};
+
+const IMG_CAT_LABELS: Record<GalleryImageItem['category'], string> = {
+  prabhupada: 'Шрила Прабхупада',
+  lakshmi: 'Лакшми-Нараяна',
+  iskcon: 'ИСККОН и храмы',
+  personal: 'Личные',
+};
+
+export function EternityProvider({ children }: { children: React.ReactNode }) {
+  const [ready, setReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      const saved = localStorage.getItem('et_theme');
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'light';
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem('et_theme', theme);
+    } catch {
+      // ignore storage errors
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', theme === 'dark' ? '#15120F' : '#8C3D18');
+    }
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  const [userBooks, setUserBooks] = useState<EternityBookVolume[]>([]);
+  const [userAudio, setUserAudio] = useState<EternityAudioItem[]>([]);
+  const [userLakshmiTexts, setUserLakshmiTexts] = useState<LakshmiTextItem[]>([]);
+  const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [userImages, setUserImages] = useState<GalleryImageItem[]>([]);
+  const [userHistory, setUserHistory] = useState<HistoryArticle[]>([]);
+  const [searchHistory, setSearchHistory] = useState<SavedSearchEntry[]>([]);
+  const [bookmarks, setBookmarks] = useState<string[]>([]);
+  const [readingProgress, setReadingProgress] = useState<Record<string, number>>({});
+  const [readingPositions, setReadingPositions] = useState<Record<string, ReadingPosition>>({});
+
+  // Audio playback state
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const currentBlobUrlRef = useRef<string | null>(null);
+  const [currentAudio, setCurrentAudio] = useState<EternityAudioItem | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [audioTime, setAudioTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
+  const [playbackRate, setPlaybackRateState] = useState(1);
+
+  useEffect(() => {
+    void testConnection();
+    const unsub = onAuthStateChanged(auth, (u) => setUser(u));
+    return unsub;
+  }, []);
+
+  // Load offline state from IndexedDB
+  useEffect(() => {
+    const loadAll = async () => {
+      const [ub, ua, ul, docs, ui, uh, sh, bm, prog, pos] = await Promise.all([
+        kvGet<EternityBookVolume[]>(K_USER_BOOKS),
+        kvGet<EternityAudioItem[]>(K_USER_AUDIO),
+        kvGet<LakshmiTextItem[]>(K_USER_LAKSHMI),
+        kvGet<DocumentItem[]>(K_DOCS),
+        kvGet<GalleryImageItem[]>(K_USER_IMAGES),
+        kvGet<HistoryArticle[]>(K_USER_HISTORY),
+        kvGet<SavedSearchEntry[]>(K_SEARCH_HISTORY),
+        kvGet<string[]>(K_BOOKMARKS),
+        kvGet<Record<string, number>>(K_PROGRESS),
+        kvGet<Record<string, ReadingPosition>>(K_POSITIONS),
+      ]);
+
+      if (Array.isArray(ub)) setUserBooks(ub);
+      if (Array.isArray(ua)) setUserAudio(ua);
+      if (Array.isArray(ul)) setUserLakshmiTexts(ul);
+      if (Array.isArray(docs)) setDocuments(docs);
+      if (Array.isArray(ui)) setUserImages(ui);
+      if (Array.isArray(uh)) setUserHistory(uh);
+      if (Array.isArray(sh)) setSearchHistory(sh);
+      if (Array.isArray(bm)) setBookmarks(bm);
+      if (prog && typeof prog === 'object') setReadingProgress(prog);
+      if (pos && typeof pos === 'object') setReadingPositions(pos);
+      setReady(true);
+    };
+    void loadAll();
+  }, []);
+
+  // Create persistent audio element once
+  useEffect(() => {
+    const el = new Audio();
+    el.preload = 'metadata';
+    audioRef.current = el;
+
+    const onTime = () => setAudioTime(el.currentTime || 0);
+    const onDur = () => setAudioDuration(el.duration || 0);
+    const onPlay = () => setIsPlaying(true);
+    const onPause = () => setIsPlaying(false);
+    const onEnded = () => setIsPlaying(false);
+
+    el.addEventListener('timeupdate', onTime);
+    el.addEventListener('loadedmetadata', onDur);
+    el.addEventListener('play', onPlay);
+    el.addEventListener('pause', onPause);
+    el.addEventListener('ended', onEnded);
+
+    return () => {
+      el.pause();
+      el.removeEventListener('timeupdate', onTime);
+      el.removeEventListener('loadedmetadata', onDur);
+      el.removeEventListener('play', onPlay);
+      el.removeEventListener('pause', onPause);
+      el.removeEventListener('ended', onEnded);
+      if (currentBlobUrlRef.current) URL.revokeObjectURL(currentBlobUrlRef.current);
+    };
+  }, []);
+
+  const books = useMemo(
+    () =>
+      [...BUILTIN_BOOKS, ...userBooks].map((b) => ({
+        ...b,
+        progressPercent: readingProgress[b.id] ?? b.progressPercent ?? 0,
+      })),
+    [userBooks, readingProgress]
+  );
+
+  const audioItems = useMemo(
+    () => [...userAudio, ...BUILTIN_AUDIO_ITEMS],
+    [userAudio]
+  );
+
+  const lakshmiTexts = useMemo(
+    () => [...userLakshmiTexts, ...BUILTIN_LAKSHMI_TEXTS],
+    [userLakshmiTexts]
+  );
+
+  const images = useMemo(
+    () => [...userImages, ...DEFAULT_GALLERY_IMAGES],
+    [userImages]
+  );
+
+  const historyArticles = useMemo(
+    () => [...BUILTIN_HISTORY_ARTICLES, ...userHistory],
+    [userHistory]
+  );
+
+  const signIn = useCallback(async () => {
+    setIsSigningIn(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } finally {
+      setIsSigningIn(false);
+    }
+  }, []);
+
+  const signOutUser = useCallback(async () => {
+    await signOut(auth);
+  }, []);
+
+  // Audio controls
+  const playAudioItem = useCallback(async (item: EternityAudioItem) => {
+    const el = audioRef.current;
+    if (!el) return;
+
+    if (currentBlobUrlRef.current) {
+      URL.revokeObjectURL(currentBlobUrlRef.current);
+      currentBlobUrlRef.current = null;
+    }
+
+    let src = item.audioUrl || '';
+    if (item.hasLocalBlob) {
+      const blob = await blobGet(`audio:${item.id}`);
+      if (blob) {
+        src = URL.createObjectURL(blob);
+        currentBlobUrlRef.current = src;
+      }
+    }
+
+    if (!src) return;
+    setCurrentAudio(item);
+    el.src = src;
+    el.playbackRate = playbackRate;
+    setAudioTime(0);
+    try {
+      await el.play();
+    } catch {
+      setIsPlaying(false);
+    }
+  }, [playbackRate]);
+
+  const togglePlayPause = useCallback(() => {
+    const el = audioRef.current;
+    if (!el || !currentAudio) return;
+    if (el.paused) {
+      void el.play();
+    } else {
+      el.pause();
+    }
+  }, [currentAudio]);
+
+  const seekAudio = useCallback((sec: number) => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.currentTime = Math.max(0, Math.min(sec, el.duration || sec));
+  }, []);
+
+  const setPlaybackRate = useCallback((rate: number) => {
+    setPlaybackRateState(rate);
+    if (audioRef.current) audioRef.current.playbackRate = rate;
+  }, []);
+
+  const closeAudioPlayer = useCallback(() => {
+    const el = audioRef.current;
+    if (el) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
+    if (currentBlobUrlRef.current) {
+      URL.revokeObjectURL(currentBlobUrlRef.current);
+      currentBlobUrlRef.current = null;
+    }
+    setCurrentAudio(null);
+    setIsPlaying(false);
+    setAudioTime(0);
+    setAudioDuration(0);
+  }, []);
+
+  // Books
+  const addUserBook = useCallback(async (book: EternityBookVolume, pdfBlob?: Blob) => {
+    if (pdfBlob) await blobSet(`book:${book.id}`, pdfBlob);
+    setUserBooks((prev) => {
+      const next = [book, ...prev.filter((b) => b.id !== book.id)];
+      void kvSet(K_USER_BOOKS, next);
+      return next;
+    });
+  }, []);
+
+  const deleteUserBook = useCallback(async (bookId: string) => {
+    await blobDelete(`book:${bookId}`);
+    setUserBooks((prev) => {
+      const next = prev.filter((b) => b.id !== bookId);
+      void kvSet(K_USER_BOOKS, next);
+      return next;
+    });
+  }, []);
+
+  const setBookProgress = useCallback(async (bookId: string, pct: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    setReadingProgress((prev) => {
+      const next = { ...prev, [bookId]: clamped };
+      void kvSet(K_PROGRESS, next);
+      return next;
+    });
+  }, []);
+
+  const setBookPosition = useCallback(
+    async (bookId: string, pos: ReadingPosition, totalChapters: number) => {
+      setReadingPositions((prev) => {
+        const cur = prev[bookId];
+        if (cur && cur.chapterIdx === pos.chapterIdx && cur.pageIdx === pos.pageIdx) {
+          return prev;
+        }
+        const next = { ...prev, [bookId]: pos };
+        void kvSet(K_POSITIONS, next);
+        return next;
+      });
+      const pct = Math.max(1, Math.min(100, Math.round(((pos.chapterIdx + 1) / Math.max(1, totalChapters)) * 100)));
+      setReadingProgress((prev) => {
+        if (prev[bookId] === pct) return prev;
+        const next = { ...prev, [bookId]: pct };
+        void kvSet(K_PROGRESS, next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const toggleBookmark = useCallback(async (id: string) => {
+    setBookmarks((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev];
+      void kvSet(K_BOOKMARKS, next);
+      return next;
+    });
+  }, []);
+
+  // Audio uploads
+  const addUserAudioFile = useCallback(
+    async (
+      file: File,
+      meta: { title: string; artistOrSpeaker: string; series: string; section: AudioSection; description: string }
+    ): Promise<EternityAudioItem> => {
+      const id = `uaudio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await blobSet(`audio:${id}`, file);
+      const item: EternityAudioItem = {
+        id,
+        section: meta.section,
+        sectionLabel: SECTION_LABELS[meta.section],
+        title: meta.title.trim() || file.name.replace(/\.[^.]+$/, ''),
+        artistOrSpeaker: meta.artistOrSpeaker.trim() || 'Шрила Прабхупада',
+        series: meta.series.trim() || 'Личный архив MP3',
+        durationLabel: `${(file.size / (1024 * 1024)).toFixed(1)} МБ`,
+        description: meta.description.trim() || 'Аудиофайл сохранён офлайн на устройстве.',
+        hasLocalBlob: true,
+        fileName: file.name,
+        isUserAdded: true,
+        addedAtMs: Date.now(),
+      };
+      setUserAudio((prev) => {
+        const next = [item, ...prev];
+        void kvSet(K_USER_AUDIO, next);
+        return next;
+      });
+      return item;
+    },
+    []
+  );
+
+  const addUserAudioUrl = useCallback(
+    async (meta: {
+      title: string;
+      artistOrSpeaker: string;
+      series: string;
+      section: AudioSection;
+      description: string;
+      audioUrl: string;
+    }): Promise<EternityAudioItem> => {
+      const id = `uaudio-url-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const item: EternityAudioItem = {
+        id,
+        section: meta.section,
+        sectionLabel: SECTION_LABELS[meta.section],
+        title: meta.title.trim(),
+        artistOrSpeaker: meta.artistOrSpeaker.trim() || 'Шрила Прабхупада',
+        series: meta.series.trim() || 'Прямая ссылка',
+        durationLabel: 'MP3-ссылка',
+        description: meta.description.trim() || 'Добавлено вручную по прямой аудио-ссылке.',
+        audioUrl: meta.audioUrl.trim(),
+        hasLocalBlob: false,
+        isUserAdded: true,
+        addedAtMs: Date.now(),
+      };
+      setUserAudio((prev) => {
+        const next = [item, ...prev];
+        void kvSet(K_USER_AUDIO, next);
+        return next;
+      });
+      return item;
+    },
+    []
+  );
+
+  const deleteUserAudio = useCallback(
+    async (audioId: string) => {
+      await blobDelete(`audio:${audioId}`);
+      if (currentAudio?.id === audioId) closeAudioPlayer();
+      setUserAudio((prev) => {
+        const next = prev.filter((a) => a.id !== audioId);
+        void kvSet(K_USER_AUDIO, next);
+        return next;
+      });
+    },
+    [currentAudio, closeAudioPlayer]
+  );
+
+  // Lakshmi-Narayana texts
+  const addLakshmiText = useCallback(
+    async (item: Omit<LakshmiTextItem, 'id' | 'isUserAdded' | 'addedAtMs'>) => {
+      const full: LakshmiTextItem = {
+        ...item,
+        id: `uln-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        isUserAdded: true,
+        addedAtMs: Date.now(),
+      };
+      setUserLakshmiTexts((prev) => {
+        const next = [full, ...prev];
+        void kvSet(K_USER_LAKSHMI, next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const deleteLakshmiText = useCallback(async (id: string) => {
+    setUserLakshmiTexts((prev) => {
+      const next = prev.filter((x) => x.id !== id);
+      void kvSet(K_USER_LAKSHMI, next);
+      return next;
+    });
+  }, []);
+
+  // Documents
+  const addDocumentFile = useCallback(
+    async (file: File, title: string, category: string, description: string): Promise<DocumentItem> => {
+      const id = `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await blobSet(`doc:${id}`, file);
+      const ext = file.name.includes('.') ? file.name.split('.').pop()?.toUpperCase() || 'FILE' : 'FILE';
+      let extractedText = '';
+      if (file.type.startsWith('text/') || /\.(txt|md|json|csv|html?)$/i.test(file.name)) {
+        try {
+          extractedText = (await file.text()).slice(0, 60000);
+        } catch {
+          extractedText = '';
+        }
+      }
+      const item: DocumentItem = {
+        id,
+        title: title.trim() || file.name,
+        category: category.trim() || 'Общие документы',
+        description: description.trim() || 'Документ сохранён офлайн на устройстве.',
+        fileName: file.name,
+        fileFormat: ext,
+        mimeType: file.type || 'application/octet-stream',
+        fileSizeBytes: file.size,
+        extractedText,
+        hasLocalBlob: true,
+        addedAtLabel: new Date().toLocaleDateString('ru-RU', {
+          day: 'numeric',
+          month: 'long',
+          year: 'numeric',
+        }),
+        addedAtMs: Date.now(),
+      };
+      setDocuments((prev) => {
+        const next = [item, ...prev];
+        void kvSet(K_DOCS, next);
+        return next;
+      });
+      return item;
+    },
+    []
+  );
+
+  const updateDocumentText = useCallback(async (docId: string, extractedText: string) => {
+    setDocuments((prev) => {
+      const next = prev.map((d) =>
+        d.id === docId ? { ...d, extractedText: extractedText.slice(0, 60000) } : d
+      );
+      void kvSet(K_DOCS, next);
+      return next;
+    });
+  }, []);
+
+  const deleteDocument = useCallback(async (docId: string) => {
+    await blobDelete(`doc:${docId}`);
+    setDocuments((prev) => {
+      const next = prev.filter((d) => d.id !== docId);
+      void kvSet(K_DOCS, next);
+      return next;
+    });
+  }, []);
+
+  // Images
+  const addImageFile = useCallback(
+    async (
+      file: File,
+      title: string,
+      caption: string,
+      category: GalleryImageItem['category']
+    ): Promise<GalleryImageItem> => {
+      const id = `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await blobSet(`img:${id}`, file);
+      const item: GalleryImageItem = {
+        id,
+        title: title.trim() || file.name.replace(/\.[^.]+$/, ''),
+        caption: caption.trim(),
+        category,
+        categoryLabel: IMG_CAT_LABELS[category],
+        hasLocalBlob: true,
+        fileName: file.name,
+        isUserAdded: true,
+        addedAtMs: Date.now(),
+      };
+      setUserImages((prev) => {
+        const next = [item, ...prev];
+        void kvSet(K_USER_IMAGES, next);
+        return next;
+      });
+      return item;
+    },
+    []
+  );
+
+  const deleteImage = useCallback(async (imageId: string) => {
+    await blobDelete(`img:${imageId}`);
+    setUserImages((prev) => {
+      const next = prev.filter((x) => x.id !== imageId);
+      void kvSet(K_USER_IMAGES, next);
+      return next;
+    });
+  }, []);
+
+  // History articles
+  const addHistoryArticle = useCallback(
+    async (item: Omit<HistoryArticle, 'id' | 'isUserAdded' | 'addedAtMs'>) => {
+      const full: HistoryArticle = {
+        ...item,
+        id: `uhist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        isUserAdded: true,
+        addedAtMs: Date.now(),
+      };
+      setUserHistory((prev) => {
+        const next = [...prev, full];
+        void kvSet(K_USER_HISTORY, next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const deleteHistoryArticle = useCallback(async (id: string) => {
+    setUserHistory((prev) => {
+      const next = prev.filter((x) => x.id !== id);
+      void kvSet(K_USER_HISTORY, next);
+      return next;
+    });
+  }, []);
+
+  // Search history (every search saved!)
+  const recordSearchQuery = useCallback(async (rawQuery: string, hitsCount: number) => {
+    const q = rawQuery.trim();
+    if (!q || q.length < 2) return;
+    setSearchHistory((prev) => {
+      const existing = prev.find((e) => e.query.toLowerCase() === q.toLowerCase());
+      const entry: SavedSearchEntry = {
+        id: existing?.id || `srch-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        query: q,
+        hitsCount,
+        timestampMs: Date.now(),
+        dateLabel: new Date().toLocaleString('ru-RU', {
+          day: 'numeric',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        pinned: existing?.pinned || false,
+      };
+      const rest = prev.filter((e) => e.query.toLowerCase() !== q.toLowerCase());
+      const next = [entry, ...rest].slice(0, 120);
+      void kvSet(K_SEARCH_HISTORY, next);
+      return next;
+    });
+  }, []);
+
+  const togglePinSearch = useCallback(async (id: string) => {
+    setSearchHistory((prev) => {
+      const next = prev
+        .map((e) => (e.id === id ? { ...e, pinned: !e.pinned } : e))
+        .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.timestampMs - a.timestampMs);
+      void kvSet(K_SEARCH_HISTORY, next);
+      return next;
+    });
+  }, []);
+
+  const deleteSearchEntry = useCallback(async (id: string) => {
+    setSearchHistory((prev) => {
+      const next = prev.filter((e) => e.id !== id);
+      void kvSet(K_SEARCH_HISTORY, next);
+      return next;
+    });
+  }, []);
+
+  const clearSearchHistory = useCallback(async () => {
+    setSearchHistory((prev) => {
+      const kept = prev.filter((e) => e.pinned);
+      void kvSet(K_SEARCH_HISTORY, kept);
+      return kept;
+    });
+  }, []);
+
+  // Backup / JSON Update
+  const buildBackupPayload = useCallback((): EternityBackupPayload => {
+    return {
+      app: 'srila-prabhupada-eternity',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      userBooks,
+      userAudioMeta: userAudio.map((a) => ({ ...a, hasLocalBlob: false })),
+      userLakshmiTexts,
+      userDocumentsMeta: documents.map((d) => ({ ...d, hasLocalBlob: false })),
+      userImagesMeta: userImages.map((im) => ({ ...im, hasLocalBlob: false })),
+      userHistoryArticles: userHistory,
+      searchHistory,
+      bookmarks,
+      readingProgress,
+    };
+  }, [userBooks, userAudio, userLakshmiTexts, documents, userImages, userHistory, searchHistory, bookmarks, readingProgress]);
+
+  const exportJsonBackup = useCallback(() => {
+    const payload = buildBackupPayload();
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `prabhupada-eternity-update-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [buildBackupPayload]);
+
+  const importJsonBackup = useCallback(async (payload: EternityBackupPayload): Promise<{ added: number }> => {
+    let added = 0;
+    const mergeById = <T extends { id: string }>(current: T[], incoming?: T[]): T[] => {
+      if (!Array.isArray(incoming) || incoming.length === 0) return current;
+      const map = new Map<string, T>();
+      for (const item of current) map.set(item.id, item);
+      for (const item of incoming) {
+        if (item && typeof item.id === 'string') {
+          if (!map.has(item.id)) added += 1;
+          map.set(item.id, item);
+        }
+      }
+      return Array.from(map.values());
+    };
+
+    if (Array.isArray(payload.userBooks)) {
+      setUserBooks((prev) => {
+        const next = mergeById(prev, payload.userBooks);
+        void kvSet(K_USER_BOOKS, next);
+        return next;
+      });
+    }
+    if (Array.isArray(payload.userAudioMeta)) {
+      setUserAudio((prev) => {
+        const next = mergeById(prev, payload.userAudioMeta.filter((a) => Boolean(a.audioUrl || a.sourcePageUrl)));
+        void kvSet(K_USER_AUDIO, next);
+        return next;
+      });
+    }
+    if (Array.isArray(payload.userLakshmiTexts)) {
+      setUserLakshmiTexts((prev) => {
+        const next = mergeById(prev, payload.userLakshmiTexts);
+        void kvSet(K_USER_LAKSHMI, next);
+        return next;
+      });
+    }
+    if (Array.isArray(payload.userHistoryArticles)) {
+      setUserHistory((prev) => {
+        const next = mergeById(prev, payload.userHistoryArticles);
+        void kvSet(K_USER_HISTORY, next);
+        return next;
+      });
+    }
+    if (Array.isArray(payload.searchHistory)) {
+      setSearchHistory((prev) => {
+        const next = mergeById(prev, payload.searchHistory).sort((a, b) => b.timestampMs - a.timestampMs).slice(0, 120);
+        void kvSet(K_SEARCH_HISTORY, next);
+        return next;
+      });
+    }
+    if (Array.isArray(payload.bookmarks)) {
+      setBookmarks((prev) => {
+        const next = Array.from(new Set([...prev, ...payload.bookmarks]));
+        void kvSet(K_BOOKMARKS, next);
+        return next;
+      });
+    }
+    if (payload.readingProgress && typeof payload.readingProgress === 'object') {
+      setReadingProgress((prev) => {
+        const next = { ...prev, ...payload.readingProgress };
+        void kvSet(K_PROGRESS, next);
+        return next;
+      });
+    }
+    return { added };
+  }, []);
+
+  const checkForOtaUpdate = useCallback(async (): Promise<'updated' | 'up-to-date' | 'unavailable'> => {
+    if (!('serviceWorker' in navigator)) return 'unavailable';
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) return 'unavailable';
+      await reg.update();
+      if (reg.waiting) {
+        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        return 'updated';
+      }
+      return 'up-to-date';
+    } catch {
+      return 'unavailable';
+    }
+  }, []);
+
+  const syncCloudSnapshot = useCallback(async (): Promise<boolean> => {
+    if (!user) return false;
+    try {
+      const compact = JSON.stringify({
+        exportedAt: new Date().toISOString(),
+        bookmarks,
+        readingProgress,
+        searchHistory: searchHistory.slice(0, 30),
+        userLakshmiCount: userLakshmiTexts.length,
+        userHistoryCount: userHistory.length,
+        userBooksCount: userBooks.length,
+      }).slice(0, 9500);
+
+      const ref = doc(db, `users/${user.uid}/customEntries`, 'eternity-cloud-index');
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          title: 'Индекс библиотеки Шрила Прабхупада Вечность',
+          category: 'Синхронизация',
+          content: compact,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          ownerId: user.uid,
+          title: 'Индекс библиотеки Шрила Прабхупада Вечность',
+          category: 'Синхронизация',
+          content: compact,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, [user, bookmarks, readingProgress, searchHistory, userLakshmiTexts.length, userHistory.length, userBooks.length]);
+
+  return (
+    <EternityContext.Provider
+      value={{
+        ready,
+        user,
+        isSigningIn,
+        signIn,
+        signOutUser,
+        theme,
+        toggleTheme,
+        books,
+        audioItems,
+        lakshmiTexts,
+        documents,
+        images,
+        historyArticles,
+        searchHistory,
+        bookmarks,
+        readingProgress,
+        readingPositions,
+        currentAudio,
+        isPlaying,
+        audioTime,
+        audioDuration,
+        playbackRate,
+        playAudioItem,
+        togglePlayPause,
+        seekAudio,
+        setPlaybackRate,
+        closeAudioPlayer,
+        addUserBook,
+        deleteUserBook,
+        setBookProgress,
+        setBookPosition,
+        toggleBookmark,
+        addUserAudioFile,
+        addUserAudioUrl,
+        deleteUserAudio,
+        addLakshmiText,
+        deleteLakshmiText,
+        addDocumentFile,
+        updateDocumentText,
+        deleteDocument,
+        addImageFile,
+        deleteImage,
+        addHistoryArticle,
+        deleteHistoryArticle,
+        recordSearchQuery,
+        togglePinSearch,
+        deleteSearchEntry,
+        clearSearchHistory,
+        buildBackupPayload,
+        exportJsonBackup,
+        importJsonBackup,
+        checkForOtaUpdate,
+        syncCloudSnapshot,
+      }}
+    >
+      {children}
+    </EternityContext.Provider>
+  );
+}
+
+export function useEternity() {
+  const ctx = useContext(EternityContext);
+  if (!ctx) throw new Error('useEternity must be used inside EternityProvider');
+  return ctx;
+}

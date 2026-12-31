@@ -1,0 +1,922 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Bookmark,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  List,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { splitChapters } from '../../lib/eternityFileParser';
+import { blobGet } from '../../lib/eternityStore';
+import type { EternityBookVolume, ReadingPosition } from '../../types/eternity';
+
+interface BookReaderProps {
+  book: EternityBookVolume;
+  isBookmarked: boolean;
+  initialPosition?: ReadingPosition;
+  onBack: () => void;
+  onToggleBookmark: () => void;
+  onSavePosition: (pos: ReadingPosition) => void;
+  onMarkFinished: () => void;
+  onDeleteBook?: () => void;
+  onUpdateBook: (updated: EternityBookVolume) => Promise<void>;
+  onUploadFullBook: () => void;
+  onNotify: (msg: string) => void;
+}
+
+interface BookSearchMatch {
+  chapterIdx: number;
+  pageIdx: number;
+  chapterTitle: string;
+  snippet: string;
+}
+
+const CHARS_PER_PAGE = 1750;
+
+function splitChapterIntoPages(content: string): string[] {
+  const cleaned = content.replace(/\r\n/g, '\n').trim();
+  if (!cleaned) return [''];
+  if (cleaned.length <= CHARS_PER_PAGE + 300) return [cleaned];
+
+  const paragraphs = cleaned.split(/\n{2,}/).filter((p) => p.trim().length > 0);
+  const pages: string[] = [];
+  let buf = '';
+
+  const pushLongParagraph = (p: string) => {
+    const lines = p.split('\n');
+    for (const line of lines) {
+      if (buf.length + line.length + 1 > CHARS_PER_PAGE && buf.trim().length > 0) {
+        pages.push(buf.trim());
+        buf = line;
+      } else {
+        buf = buf ? `${buf}\n${line}` : line;
+      }
+    }
+    // If a single line is still huge, split gracefully by sentences/spaces
+    while (buf.length > CHARS_PER_PAGE + 600) {
+      let cut = buf.lastIndexOf('. ', CHARS_PER_PAGE);
+      if (cut < 700) cut = buf.lastIndexOf(' ', CHARS_PER_PAGE);
+      if (cut < 500) cut = CHARS_PER_PAGE;
+      pages.push(buf.slice(0, cut + 1).trim());
+      buf = buf.slice(cut + 1).trim();
+    }
+  };
+
+  for (const para of paragraphs) {
+    if (para.length > CHARS_PER_PAGE) {
+      if (buf.trim()) {
+        pages.push(buf.trim());
+        buf = '';
+      }
+      pushLongParagraph(para);
+    } else if (buf.length + para.length + 2 > CHARS_PER_PAGE && buf.trim().length > 0) {
+      pages.push(buf.trim());
+      buf = para;
+    } else {
+      buf = buf ? `${buf}\n\n${para}` : para;
+    }
+  }
+  if (buf.trim()) pages.push(buf.trim());
+  return pages.length > 0 ? pages : [cleaned];
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function renderHighlighted(text: string, query: string): React.ReactNode {
+  const q = query.trim();
+  if (q.length < 2) return text;
+  const re = new RegExp(`(${escapeRegExp(q)})`, 'gi');
+  const parts = text.split(re);
+  if (parts.length <= 1) return text;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark key={idx} className="bg-saffron/25 text-ink rounded-[2px] px-0.5">
+        {part}
+      </mark>
+    ) : (
+      part
+    )
+  );
+}
+
+function snippetAround(haystack: string, q: string): string {
+  const clean = haystack.replace(/\s+/g, ' ').trim();
+  const idx = clean.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return clean.slice(0, 150);
+  const start = Math.max(0, idx - 48);
+  const end = Math.min(clean.length, idx + q.length + 100);
+  return `${start > 0 ? '…' : ''}${clean.slice(start, end)}${end < clean.length ? '…' : ''}`;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+export function BookReader({
+  book,
+  isBookmarked,
+  initialPosition,
+  onBack,
+  onToggleBookmark,
+  onSavePosition,
+  onMarkFinished,
+  onDeleteBook,
+  onUpdateBook,
+  onUploadFullBook,
+  onNotify,
+}: BookReaderProps) {
+  const safeInitChapter = Math.max(0, Math.min(initialPosition?.chapterIdx ?? 0, book.chapters.length - 1));
+  const [chapterIdx, setChapterIdx] = useState(safeInitChapter);
+  const [pageIdx, setPageIdx] = useState(initialPosition?.pageIdx ?? 0);
+  const [viewMode, setViewMode] = useState<'pages' | 'scroll'>('pages');
+  const [fontSize, setFontSize] = useState(18);
+  const [useSerif, setUseSerif] = useState(true);
+
+  const [tocOpenMobile, setTocOpenMobile] = useState(false);
+  const [tocQuery, setTocQuery] = useState('');
+
+  // In-book search state
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // PDF state
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [extracting, setExtracting] = useState(false);
+
+  // Touch swipe tracking
+  const touchStartXRef = useRef<number | null>(null);
+  const sheetRef = useRef<HTMLElement | null>(null);
+
+  // Reset position when switching books
+  useEffect(() => {
+    const c = Math.max(0, Math.min(initialPosition?.chapterIdx ?? 0, book.chapters.length - 1));
+    setChapterIdx(c);
+    setPageIdx(initialPosition?.pageIdx ?? 0);
+    setSearchQuery('');
+    setActiveMatchIdx(0);
+    setTocQuery('');
+  }, [book.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Precompute paginated structure for the whole book
+  const paginatedChapters = useMemo(
+    () => book.chapters.map((ch) => splitChapterIntoPages(ch.content)),
+    [book.chapters]
+  );
+
+  const totalBookPages = useMemo(
+    () => paginatedChapters.reduce((sum, p) => sum + p.length, 0),
+    [paginatedChapters]
+  );
+
+  const currentChapterPages = paginatedChapters[chapterIdx] || [''];
+  const clampedPageIdx = Math.max(0, Math.min(pageIdx, currentChapterPages.length - 1));
+
+  // Global page index (1-based)
+  const globalPageNumber = useMemo(() => {
+    let n = 0;
+    for (let i = 0; i < chapterIdx; i++) n += paginatedChapters[i]?.length ?? 0;
+    return n + clampedPageIdx + 1;
+  }, [paginatedChapters, chapterIdx, clampedPageIdx]);
+
+  // Persist reading position on real change (avoid re-render loops)
+  const savePositionRef = useRef(onSavePosition);
+  savePositionRef.current = onSavePosition;
+  useEffect(() => {
+    savePositionRef.current({ chapterIdx, pageIdx: clampedPageIdx });
+  }, [book.id, chapterIdx, clampedPageIdx]);
+
+  // Load PDF blob if applicable
+  useEffect(() => {
+    let active = true;
+    let objUrl: string | null = null;
+    if (book.fileFormat === 'pdf' && book.hasLocalBlob) {
+      void blobGet(`book:${book.id}`).then((blob) => {
+        if (!active || !blob) return;
+        objUrl = URL.createObjectURL(blob);
+        setPdfUrl(objUrl);
+      });
+    } else {
+      setPdfUrl(null);
+    }
+    return () => {
+      active = false;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [book.id, book.fileFormat, book.hasLocalBlob]);
+
+  // In-book search matches across ALL chapters & pages
+  const searchMatches = useMemo<BookSearchMatch[]>(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const results: BookSearchMatch[] = [];
+
+    for (let cIdx = 0; cIdx < book.chapters.length; cIdx++) {
+      const ch = book.chapters[cIdx];
+      const pages = paginatedChapters[cIdx] || [];
+      const titleMatch = ch.title.toLowerCase().includes(q);
+      let addedTitleHit = false;
+
+      for (let pIdx = 0; pIdx < pages.length; pIdx++) {
+        const text = pages[pIdx];
+        if (text.toLowerCase().includes(q)) {
+          results.push({
+            chapterIdx: cIdx,
+            pageIdx: pIdx,
+            chapterTitle: ch.title,
+            snippet: snippetAround(text, q),
+          });
+          if (pIdx === 0) addedTitleHit = true;
+        }
+      }
+
+      if (titleMatch && !addedTitleHit) {
+        results.push({
+          chapterIdx: cIdx,
+          pageIdx: 0,
+          chapterTitle: ch.title,
+          snippet: (pages[0] || '').replace(/\s+/g, ' ').slice(0, 140),
+        });
+      }
+
+      if (results.length >= 120) break;
+    }
+    return results;
+  }, [searchQuery, book.chapters, paginatedChapters]);
+
+  const jumpTo = useCallback(
+    (nextChapterIdx: number, nextPageIdx = 0) => {
+      const c = Math.max(0, Math.min(nextChapterIdx, book.chapters.length - 1));
+      const maxP = Math.max(0, (paginatedChapters[c]?.length ?? 1) - 1);
+      const p = Math.max(0, Math.min(nextPageIdx, maxP));
+      setChapterIdx(c);
+      setPageIdx(p);
+      setTocOpenMobile(false);
+      if (sheetRef.current) {
+        sheetRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    },
+    [book.chapters.length, paginatedChapters]
+  );
+
+  const flipPage = useCallback(
+    (delta: -1 | 1) => {
+      if (viewMode === 'scroll') {
+        if (delta > 0 && chapterIdx < book.chapters.length - 1) jumpTo(chapterIdx + 1, 0);
+        if (delta < 0 && chapterIdx > 0) jumpTo(chapterIdx - 1, 0);
+        return;
+      }
+      const nextP = clampedPageIdx + delta;
+      if (nextP >= 0 && nextP < currentChapterPages.length) {
+        setPageIdx(nextP);
+        if (sheetRef.current) sheetRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (delta > 0 && chapterIdx < book.chapters.length - 1) {
+        jumpTo(chapterIdx + 1, 0);
+      } else if (delta < 0 && chapterIdx > 0) {
+        const prevPages = paginatedChapters[chapterIdx - 1]?.length ?? 1;
+        jumpTo(chapterIdx - 1, Math.max(0, prevPages - 1));
+      }
+    },
+    [viewMode, clampedPageIdx, currentChapterPages.length, chapterIdx, book.chapters.length, paginatedChapters, jumpTo]
+  );
+
+  // Jump across global page slider
+  const jumpToGlobalPage = (targetGlobalPage: number) => {
+    let remaining = Math.max(1, Math.min(targetGlobalPage, totalBookPages));
+    for (let c = 0; c < paginatedChapters.length; c++) {
+      const len = paginatedChapters[c].length;
+      if (remaining <= len) {
+        jumpTo(c, remaining - 1);
+        return;
+      }
+      remaining -= len;
+    }
+  };
+
+  // Keyboard navigation
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        flipPage(1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        flipPage(-1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [flipPage]);
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartXRef.current = e.touches[0]?.clientX ?? null;
+  };
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartXRef.current === null || viewMode !== 'pages') return;
+    const endX = e.changedTouches[0]?.clientX ?? touchStartXRef.current;
+    const diff = endX - touchStartXRef.current;
+    touchStartXRef.current = null;
+    if (Math.abs(diff) > 65) {
+      flipPage(diff < 0 ? 1 : -1);
+    }
+  };
+
+  const handleSelectMatch = (idx: number) => {
+    if (searchMatches.length === 0) return;
+    const wrapped = (idx + searchMatches.length) % searchMatches.length;
+    setActiveMatchIdx(wrapped);
+    const m = searchMatches[wrapped];
+    jumpTo(m.chapterIdx, m.pageIdx);
+  };
+
+  const handleExtractPdf = async () => {
+    if (book.fileFormat !== 'pdf') return;
+    setExtracting(true);
+    try {
+      const blob = await blobGet(`book:${book.id}`);
+      if (!blob) {
+        onNotify('PDF-файл не найден в локальном хранилище.');
+        return;
+      }
+      if (blob.size > 10 * 1024 * 1024) {
+        onNotify('Файл больше 10 МБ — читайте его напрямую в PDF-просмотрщике выше.');
+        return;
+      }
+      const base64Data = await blobToBase64(blob);
+      const res = await fetch('/api/eternity/extract-pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          base64Data,
+          mimeType: blob.type || 'application/pdf',
+          fileName: book.fileName || `${book.title}.pdf`,
+        }),
+      });
+      const data = (await res.json()) as { text?: string; error?: string };
+      if (!res.ok || !data.text) {
+        onNotify(data.error || 'Не удалось извлечь текст.');
+        return;
+      }
+      const chapters = splitChapters(data.text, book.title);
+      const updated: EternityBookVolume = {
+        ...book,
+        summary: data.text.replace(/\s+/g, ' ').slice(0, 220),
+        chapters,
+      };
+      await onUpdateBook(updated);
+      setChapterIdx(0);
+      setPageIdx(0);
+      onNotify(`Текст извлечён (${chapters.length} разд.) — теперь работают страницы и поиск!`);
+    } catch {
+      onNotify('Для извлечения текста из PDF нужно подключение к сети.');
+    } finally {
+      setExtracting(false);
+    }
+  };
+
+  const chapter = book.chapters[chapterIdx] || book.chapters[0];
+  const visibleContent =
+    viewMode === 'pages' ? currentChapterPages[clampedPageIdx] || '' : chapter?.content || '';
+  const paragraphs = visibleContent.split(/\n{2,}/).filter((p) => p.trim().length > 0);
+
+  const filteredToc = useMemo(() => {
+    const q = tocQuery.trim().toLowerCase();
+    return book.chapters
+      .map((ch, idx) => ({ ch, idx, pagesCount: paginatedChapters[idx]?.length ?? 1 }))
+      .filter(({ ch }) => (!q ? true : ch.title.toLowerCase().includes(q)));
+  }, [book.chapters, paginatedChapters, tocQuery]);
+
+  const activeExternalUrl = chapter?.sourceUrl || book.externalUrl;
+
+  const isFirstOfBook = chapterIdx === 0 && (viewMode === 'scroll' || clampedPageIdx === 0);
+  const isLastOfBook =
+    chapterIdx >= book.chapters.length - 1 &&
+    (viewMode === 'scroll' || clampedPageIdx >= currentChapterPages.length - 1);
+
+  return (
+    <div className="space-y-5">
+      {/* Top Reader Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-rule pb-4">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 text-sm font-medium text-ink hover:text-saffron hover:bg-sand rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">Ко всем книгам</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTocOpenMobile(true)}
+            className="lg:hidden inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-sand text-ink hover:bg-rule rounded-lg whitespace-nowrap cursor-pointer"
+          >
+            <List className="w-3.5 h-3.5 text-saffron" />
+            Оглавление ({book.chapters.length})
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen((v) => !v);
+              window.setTimeout(() => searchInputRef.current?.focus(), 60);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              searchOpen || searchQuery
+                ? 'bg-saffron-solid text-on-accent'
+                : 'bg-sand text-ink hover:bg-rule'
+            }`}
+          >
+            <Search className="w-3.5 h-3.5" />
+            Поиск по книге
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setViewMode((m) => (m === 'pages' ? 'scroll' : 'pages'))}
+            className="px-3 py-2 text-xs font-medium bg-sand hover:bg-rule rounded-lg text-ink whitespace-nowrap cursor-pointer"
+          >
+            {viewMode === 'pages' ? 'Режим: страницы' : 'Режим: вся глава'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setUseSerif((v) => !v)}
+            className="hidden sm:inline-flex px-3 py-2 text-xs font-medium bg-sand hover:bg-rule rounded-lg text-ink whitespace-nowrap cursor-pointer"
+          >
+            {useSerif ? 'С засечками' : 'Без засечек'}
+          </button>
+
+          <div className="inline-flex items-center rounded-lg bg-sand overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setFontSize((s) => Math.max(14, s - 2))}
+              aria-label="Уменьшить шрифт"
+              className="px-2.5 py-2 text-xs font-mono-tabular hover:bg-rule cursor-pointer"
+            >
+              A−
+            </button>
+            <button
+              type="button"
+              onClick={() => setFontSize((s) => Math.min(28, s + 2))}
+              aria-label="Увеличить шрифт"
+              className="px-2.5 py-2 text-xs font-mono-tabular hover:bg-rule cursor-pointer"
+            >
+              A+
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleBookmark}
+            aria-label={isBookmarked ? 'Убрать из закладок' : 'Добавить в закладки'}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              isBookmarked ? 'bg-saffron-solid text-on-accent' : 'bg-sand text-ink hover:bg-rule'
+            }`}
+          >
+            <Bookmark className="w-3.5 h-3.5" fill={isBookmarked ? 'currentColor' : 'none'} />
+            <span className="hidden md:inline">{isBookmarked ? 'В закладках' : 'Закладка'}</span>
+          </button>
+
+          {book.isUserAdded && onDeleteBook && (
+            <button
+              type="button"
+              onClick={onDeleteBook}
+              aria-label="Удалить книгу"
+              className="p-2 text-graphite hover:text-maroon hover:bg-sand rounded-lg cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Dedicated In-Book Search Panel */}
+      {searchOpen && (
+        <section
+          aria-label="Поиск внутри книги"
+          className="rounded-xl border border-rule bg-sheet p-4 space-y-3 shadow-sm"
+        >
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-graphite absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="search"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setActiveMatchIdx(0);
+                }}
+                placeholder="Введите главу, стих (например 2.13, 18.66) или слово в тексте…"
+                className="w-full h-10 pl-9 pr-9 text-sm bg-paper border border-rule rounded-lg text-ink placeholder:text-graphite/75 focus:border-saffron"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Очистить поиск по книге"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setActiveMatchIdx(0);
+                  }}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-graphite hover:text-ink cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {searchMatches.length > 0 && (
+              <div className="flex items-center gap-1 shrink-0">
+                <span className="text-xs font-mono-tabular text-graphite px-1.5">
+                  {activeMatchIdx + 1} / {searchMatches.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleSelectMatch(activeMatchIdx - 1)}
+                  aria-label="Предыдущее совпадение"
+                  className="w-9 h-9 rounded-lg bg-sand hover:bg-rule inline-flex items-center justify-center cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectMatch(activeMatchIdx + 1)}
+                  aria-label="Следующее совпадение"
+                  className="w-9 h-9 rounded-lg bg-sand hover:bg-rule inline-flex items-center justify-center cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setSearchOpen(false)}
+              aria-label="Скрыть поиск"
+              className="w-9 h-9 rounded-lg hover:bg-sand inline-flex items-center justify-center text-graphite cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {searchQuery.trim().length >= 2 && (
+            <div className="max-h-60 overflow-y-auto divide-y divide-rule border border-rule rounded-lg bg-paper">
+              {searchMatches.length === 0 ? (
+                <p className="p-4 text-xs text-graphite text-center">
+                  В этой книге совпадений по «{searchQuery}» не найдено.
+                  {book.isSummaryOnly &&
+                    ' Помните, что встроенные книги содержат обзор и ключевые стихи — для полного поиска загрузите полный FB2/TXT файл или откройте издание на Vedabase.io.'}
+                </p>
+              ) : (
+                searchMatches.map((m, idx) => (
+                  <button
+                    key={`${m.chapterIdx}-${m.pageIdx}-${idx}`}
+                    type="button"
+                    onClick={() => handleSelectMatch(idx)}
+                    className={`w-full text-left px-3.5 py-2.5 transition-colors space-y-0.5 cursor-pointer ${
+                      idx === activeMatchIdx ? 'bg-sand' : 'hover:bg-sheet'
+                    }`}
+                  >
+                    <p className="text-xs text-graphite flex items-center justify-between gap-2">
+                      <span className="font-medium text-saffron truncate">{m.chapterTitle}</span>
+                      <span className="font-mono-tabular shrink-0">Стр. {m.pageIdx + 1}</span>
+                    </p>
+                    <p className="text-xs text-ink line-clamp-2">
+                      {renderHighlighted(m.snippet, searchQuery)}
+                    </p>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Honest Full-Text Notice for Summary Built-in Editions */}
+      {book.isSummaryOnly && (
+        <div className="rounded-xl border border-rule bg-sand/65 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs text-graphite leading-relaxed max-w-2xl">
+            <strong className="text-ink">Встроенный путеводитель по книге:</strong> здесь собрано оглавление,
+            краткое содержание глав и ключевые стихи. Чтобы читать <strong>всю книгу целиком</strong> (все стихи
+            и комментарии), откройте официальное бесплатное издание на Vedabase.io или загрузите свой полный файл
+            FB2 / PDF / TXT для чтения офлайн прямо в этом окне.
+          </p>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {activeExternalUrl && (
+              <a
+                href={activeExternalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                {chapter?.sourceUrl ? 'Эта глава на Vedabase.io' : book.externalLabel || 'Полный текст'}
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={onUploadFullBook}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-sheet text-ink border border-rule rounded-lg hover:bg-paper whitespace-nowrap cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-saffron" />
+              Загрузить полный файл
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Desktop TOC + Main Reading Sheet */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Desktop Sticky TOC */}
+        <aside className="hidden lg:block lg:col-span-3 space-y-4 lg:sticky lg:top-20">
+          <div className="space-y-1">
+            <p className="text-xs font-mono-tabular uppercase tracking-[0.12em] text-saffron">
+              {book.volumeBadge} · {book.categoryLabel}
+            </p>
+            <h1 className="font-display text-2xl font-semibold text-ink leading-snug">{book.title}</h1>
+            <p className="text-xs text-graphite">{book.author}</p>
+          </div>
+
+          <div className="space-y-2 border-t border-rule pt-3">
+            <p className="text-xs uppercase tracking-[0.12em] text-graphite">
+              Оглавление ({book.chapters.length} {book.chapters.length === 1 ? 'раздел' : 'разд.'})
+            </p>
+            {book.chapters.length > 5 && (
+              <input
+                type="search"
+                value={tocQuery}
+                onChange={(e) => setTocQuery(e.target.value)}
+                placeholder="Фильтр глав…"
+                className="w-full h-9 px-3 text-xs bg-sheet border border-rule rounded-lg text-ink placeholder:text-graphite/75"
+              />
+            )}
+            <nav aria-label="Оглавление" className="space-y-1 max-h-[55vh] overflow-y-auto pr-1">
+              {filteredToc.map(({ ch, idx, pagesCount }) => (
+                <button
+                  key={`${book.id}-ch-${idx}`}
+                  type="button"
+                  onClick={() => jumpTo(idx, 0)}
+                  className={`w-full text-left px-3 py-2 rounded-lg text-xs leading-snug transition-colors cursor-pointer flex items-baseline justify-between gap-2 ${
+                    idx === chapterIdx
+                      ? 'bg-sand text-saffron font-semibold'
+                      : 'text-graphite hover:bg-sand/50 hover:text-ink'
+                  }`}
+                >
+                  <span className="min-w-0">{ch.title}</span>
+                  <span className="font-mono-tabular text-[10px] opacity-75 shrink-0">{pagesCount}с</span>
+                </button>
+              ))}
+            </nav>
+          </div>
+
+          <div className="pt-2 border-t border-rule space-y-2">
+            <p className="text-xs font-mono-tabular text-graphite">
+              Позиция: стр. {globalPageNumber} из {totalBookPages}
+            </p>
+            <button
+              type="button"
+              onClick={onMarkFinished}
+              className="w-full py-2 text-xs font-medium text-teal bg-sand hover:bg-rule rounded-lg transition-colors cursor-pointer"
+            >
+              Отметить прочитанным ({book.progressPercent || 0}%)
+            </button>
+          </div>
+        </aside>
+
+        {/* Main Reading Sheet */}
+        <article
+          ref={sheetRef}
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          className="lg:col-span-9 bg-sheet border border-rule rounded-xl p-5 sm:p-10 space-y-6 scroll-mt-20"
+        >
+          {/* PDF Direct Viewer */}
+          {book.fileFormat === 'pdf' && pdfUrl && (
+            <div className="space-y-3 border-b border-rule pb-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-graphite truncate">{book.fileName}</p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={extracting}
+                    onClick={() => void handleExtractPdf()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-sand text-saffron hover:bg-rule rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {extracting ? 'Извлечение…' : 'Извлечь текст для поиска и страниц'}
+                  </button>
+                  <a
+                    href={pdfUrl}
+                    download={book.fileName || `${book.title}.pdf`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-saffron-solid text-on-accent hover:bg-saffron-hover rounded-lg whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Скачать PDF
+                  </a>
+                </div>
+              </div>
+              <iframe
+                title={book.title}
+                src={pdfUrl}
+                className="w-full h-[72vh] rounded-lg border border-rule bg-paper"
+              />
+            </div>
+          )}
+
+          {/* Chapter Heading & Meta */}
+          <header className="space-y-2 border-b border-rule pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-graphite font-mono-tabular">
+              <span>
+                Раздел {chapterIdx + 1} из {book.chapters.length}
+                {viewMode === 'pages' && currentChapterPages.length > 1
+                  ? ` · Стр. главы ${clampedPageIdx + 1} / ${currentChapterPages.length}`
+                  : ''}
+              </span>
+              <span>Всего стр. {globalPageNumber} / {totalBookPages}</span>
+            </div>
+            <h2 className="font-display text-3xl sm:text-4xl font-semibold text-ink leading-tight">
+              {renderHighlighted(chapter?.title || '', searchQuery)}
+            </h2>
+          </header>
+
+          {/* Page Content */}
+          <div
+            style={{ fontSize: `${fontSize}px`, lineHeight: 1.76 }}
+            className={`space-y-5 text-ink prose-measure min-h-[260px] ${
+              useSerif ? 'font-display' : 'font-sans'
+            }`}
+          >
+            {paragraphs.map((p, i) => (
+              <p
+                key={`${chapterIdx}-${clampedPageIdx}-${i}`}
+                className={
+                  i === 0 && clampedPageIdx === 0
+                    ? 'drop-cap whitespace-pre-line'
+                    : 'whitespace-pre-line'
+                }
+              >
+                {renderHighlighted(p, searchQuery)}
+              </p>
+            ))}
+          </div>
+
+          {/* Page Flip Controls & Book Slider */}
+          <footer className="space-y-4 pt-6 border-t border-rule">
+            {totalBookPages > 1 && (
+              <div className="flex items-center gap-3">
+                <span className="text-[11px] font-mono-tabular text-graphite shrink-0">1</span>
+                <input
+                  type="range"
+                  min={1}
+                  max={totalBookPages}
+                  value={globalPageNumber}
+                  onChange={(e) => jumpToGlobalPage(Number(e.target.value))}
+                  aria-label="Перейти на страницу книги"
+                  className="w-full accent-saffron cursor-pointer"
+                />
+                <span className="text-[11px] font-mono-tabular text-graphite shrink-0">
+                  {totalBookPages}
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={isFirstOfBook}
+                onClick={() => flipPage(-1)}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium bg-sand text-ink rounded-lg hover:bg-rule disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                {viewMode === 'pages' ? 'Назад' : 'Пред. глава'}
+              </button>
+
+              <span className="text-xs font-mono-tabular text-graphite text-center">
+                {globalPageNumber} / {totalBookPages}
+              </span>
+
+              <button
+                type="button"
+                disabled={isLastOfBook}
+                onClick={() => flipPage(1)}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                {viewMode === 'pages' ? 'Вперёд' : 'След. глава'}
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            {chapter?.sourceUrl && (
+              <div className="pt-2 flex justify-center">
+                <a
+                  href={chapter.sourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-saffron hover:underline"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Открыть полный текст этой главы с санскритом и комментариями (Vedabase.io)
+                </a>
+              </div>
+            )}
+          </footer>
+        </article>
+      </div>
+
+      {/* Mobile Slide-Over TOC Drawer */}
+      {tocOpenMobile && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex justify-start lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Оглавление книги"
+          onClick={() => setTocOpenMobile(false)}
+        >
+          <div
+            className="w-full max-w-xs h-full bg-sheet border-r border-rule p-5 flex flex-col gap-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-rule pb-3">
+              <div className="min-w-0">
+                <p className="text-xs text-saffron font-medium">Оглавление</p>
+                <h2 className="font-display text-2xl font-semibold text-ink truncate">{book.title}</h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Закрыть оглавление"
+                onClick={() => setTocOpenMobile(false)}
+                className="w-9 h-9 rounded-lg inline-flex items-center justify-center text-graphite hover:bg-sand shrink-0 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {book.chapters.length > 5 && (
+              <input
+                type="search"
+                value={tocQuery}
+                onChange={(e) => setTocQuery(e.target.value)}
+                placeholder="Поиск главы в оглавлении…"
+                className="w-full h-10 px-3 text-sm bg-paper border border-rule rounded-lg text-ink"
+              />
+            )}
+
+            <nav className="flex-1 overflow-y-auto space-y-1">
+              {filteredToc.map(({ ch, idx, pagesCount }) => (
+                <button
+                  key={`mob-${book.id}-ch-${idx}`}
+                  type="button"
+                  onClick={() => jumpTo(idx, 0)}
+                  className={`w-full text-left px-3 py-2.5 rounded-lg text-sm flex items-baseline justify-between gap-2 cursor-pointer ${
+                    idx === chapterIdx
+                      ? 'bg-sand text-saffron font-semibold'
+                      : 'text-graphite hover:bg-sand/50 hover:text-ink'
+                  }`}
+                >
+                  <span className="min-w-0">{ch.title}</span>
+                  <span className="font-mono-tabular text-[11px] opacity-75 shrink-0">{pagesCount}с</span>
+                </button>
+              ))}
+            </nav>
+
+            <button
+              type="button"
+              onClick={() => {
+                onMarkFinished();
+                setTocOpenMobile(false);
+              }}
+              className="w-full py-2.5 text-xs font-medium text-teal bg-sand hover:bg-rule rounded-lg cursor-pointer"
+            >
+              Отметить прочитанным ({book.progressPercent || 0}%)
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

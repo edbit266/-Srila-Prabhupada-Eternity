@@ -1,0 +1,99 @@
+import { LogIn, LogOut, Moon, RefreshCw, Sun } from 'lucide-react';
+import { useEternity } from '../context/EternityContext';
+import type { EternityTab } from '../types/eternity';
+
+interface HeaderProps {
+  activeTab: EternityTab;
+  onSelectTab: (tab: EternityTab) => void;
+  onOpenUpdates: () => void;
+}
+
+const TAB_TITLES: Record<EternityTab, string> = {
+  home: 'Титульная',
+  books: 'Книги и тома',
+  audio: 'Аудиоархив',
+  lakshmi: 'Мантры',
+  documents: 'Документы',
+  images: 'Галерея',
+  history: 'История и ИСККОН',
+};
+
+export function Header({ activeTab, onSelectTab, onOpenUpdates }: HeaderProps) {
+  const { user, isSigningIn, signIn, signOutUser, theme, toggleTheme } = useEternity();
+
+  return (
+    <header className="sticky top-0 z-30 h-16 bg-paper/95 backdrop-blur-md border-b border-rule">
+      <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => onSelectTab('home')}
+          className="inline-flex items-center gap-2.5 text-left min-w-0 cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <span className="w-7 h-7 rounded-md bg-saffron-solid text-on-accent inline-flex items-center justify-center shrink-0">
+            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+              <path d="M12 3c2.5 3.5 5 5.5 5 9a5 5 0 1 1-10 0c0-3.5 2.5-5.5 5-9Z" />
+              <path d="M12 17v4M8 20c1.3-.8 2.6-1 4-1s2.7.2 4 1" strokeLinecap="round" />
+            </svg>
+          </span>
+          <span className="font-display text-lg sm:text-2xl font-semibold tracking-tight text-ink whitespace-nowrap truncate">
+            Шрила Прабхупада Вечность
+          </span>
+        </button>
+
+        <span className="hidden lg:inline-block text-xs uppercase tracking-[0.14em] text-graphite whitespace-nowrap shrink-0">
+          {TAB_TITLES[activeTab]}
+        </span>
+
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
+            title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+            className="w-9 h-9 inline-flex items-center justify-center text-ink bg-sand hover:bg-rule rounded-lg transition-colors shrink-0 cursor-pointer"
+          >
+            {theme === 'dark' ? (
+              <Sun className="w-4 h-4 text-saffron" />
+            ) : (
+              <Moon className="w-4 h-4 text-saffron" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenUpdates}
+            aria-label="Обновления"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-ink bg-sand hover:bg-rule rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-saffron" />
+            <span className="hidden sm:inline">Обновления</span>
+          </button>
+
+          {user ? (
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              title={user.displayName || user.email || 'Выйти'}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-graphite hover:text-ink hover:bg-sand rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline max-w-[104px] truncate">
+                {user.displayName?.split(' ')[0] || 'Выйти'}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={isSigningIn}
+              onClick={() => void signIn()}
+              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 text-xs font-medium text-on-accent bg-saffron-solid hover:bg-saffron-hover rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Войти</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}

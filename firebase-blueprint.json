@@ -1,0 +1,130 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Minimal user preferences and GNM base sync state.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "atlasSyncedCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "atlasSyncedCount", "createdAt", "updatedAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "User bookmark and personal note attached to an organ, law, or sigh pattern.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["organ", "law", "sigh-pattern"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "note": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "targetType", "targetId", "title", "note", "createdAt", "updatedAt"]
+    },
+    "Book": {
+      "title": "Book",
+      "description": "Metadata for an uploaded book or literature item in the personal library.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "author": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "format": { "type": "string", "enum": ["txt", "md", "fb2", "html", "pdf", "note"] },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "excerpt": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "chapterCount": { "type": "integer" },
+        "totalChars": { "type": "integer" },
+        "progressPercent": { "type": "integer" },
+        "lastChapterIndex": { "type": "integer" },
+        "hasLocalBinary": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "author", "format", "fileName", "excerpt", "chapterCount", "totalChars", "progressPercent", "lastChapterIndex", "hasLocalBinary", "createdAt", "updatedAt"]
+    },
+    "BookChapter": {
+      "title": "BookChapter",
+      "description": "Bounded chapter text chunk for a library book.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "orderIndex": { "type": "integer" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 130000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "bookId", "title", "orderIndex", "content", "createdAt"]
+    },
+    "SighLog": {
+      "title": "SighLog",
+      "description": "Saved sigh and breath analysis entry with self-inquiry notes and resolution status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "queryText": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "bodyCues": { "type": "array" },
+        "status": { "type": "string", "enum": ["exploring", "insight", "resolved"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "phaseAssessment": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "phaseCode": { "type": "string", "enum": ["CA", "PCL-A", "EC", "PCL-B", "MIXED"] },
+        "possibleThemes": { "type": "array" },
+        "matchedOrganIds": { "type": "array" },
+        "inquiryQuestions": { "type": "array" },
+        "resolutionAdvice": { "type": "array" },
+        "breathPractice": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "personalNote": { "type": "string", "minLength": 0, "maxLength": 3000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "queryText", "bodyCues", "status", "summary", "phaseAssessment", "phaseCode", "possibleThemes", "matchedOrganIds", "inquiryQuestions", "resolutionAdvice", "breathPractice", "personalNote", "createdAt", "updatedAt"]
+    },
+    "CustomEntry": {
+      "title": "CustomEntry",
+      "description": "User-saved GNM atlas record or personal reference note.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 10000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "category", "content", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user metadata and GNM sync state."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "Personal bookmarks and notes on GNM chapters, organs, and sigh patterns."
+    },
+    "/users/{userId}/books/{bookId}": {
+      "schema": { "$ref": "#/entities/Book" },
+      "description": "Personal uploaded books and literature metadata."
+    },
+    "/users/{userId}/books/{bookId}/chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/BookChapter" },
+      "description": "Bounded chapter text chunks for each uploaded book."
+    },
+    "/users/{userId}/sighLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SighLog" },
+      "description": "Saved sigh and breath analysis records with resolution status."
+    },
+    "/users/{userId}/customEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/CustomEntry" },
+      "description": "Personal GNM reference entries synced by the user."
+    }
+  }
+}

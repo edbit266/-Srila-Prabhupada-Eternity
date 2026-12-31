@@ -1,0 +1,143 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --color-paper: #FBF7EE;
+  --color-sheet: #FFFDFA;
+  --color-sand: #F2E9D8;
+  --color-rule: #E2D5BE;
+  --color-ink: #201B16;
+  --color-graphite: #5E5346;
+  --color-saffron: #8C3D18;
+  --color-saffron-solid: #8C3D18;
+  --color-saffron-hover: #723012;
+  --color-maroon: #5B2333;
+  --color-maroon-solid: #5B2333;
+  --color-teal: #1D4B44;
+  --color-teal-solid: #1D4B44;
+  --color-on-accent: #FBF8F1;
+  --color-player: #201B16;
+  --color-player-border: #3B332A;
+  --color-player-muted: #D6CBB8;
+}
+
+html.dark {
+  color-scheme: dark;
+  --color-paper: #14100D;
+  --color-sheet: #1D1813;
+  --color-sand: #28211A;
+  --color-rule: #42362A;
+  --color-ink: #F3ECE0;
+  --color-graphite: #BAAD9A;
+  --color-saffron: #E39558;
+  --color-saffron-solid: #A44B20;
+  --color-saffron-hover: #8E3F19;
+  --color-maroon: #D6869A;
+  --color-maroon-solid: #6E2D40;
+  --color-teal: #6EB9AC;
+  --color-teal-solid: #235B52;
+  --color-on-accent: #FBF8F1;
+  --color-player: #0F0C09;
+  --color-player-border: #3F3429;
+  --color-player-muted: #CBBFA9;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    scroll-behavior: smooth;
+    transition: background-color 0.25s ease, color 0.25s ease;
+  }
+
+  body {
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+  }
+
+  button,
+  a,
+  input,
+  textarea,
+  select {
+    font-family: inherit;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--color-saffron);
+    outline-offset: 2px;
+  }
+}
+
+/* Serene Vedic ornamental lotus & sacred-geometry background (Light & Dark) */
+.vedic-canvas {
+  background-color: var(--color-paper);
+  background-image:
+    radial-gradient(ellipse 80% 42% at 50% -6%, rgba(217, 155, 78, 0.20), transparent 72%),
+    radial-gradient(circle at 8% 35%, rgba(168, 92, 38, 0.08), transparent 46%),
+    radial-gradient(circle at 92% 68%, rgba(29, 75, 68, 0.07), transparent 48%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='none' stroke='%239C5425' stroke-opacity='0.095' stroke-width='0.9'%3E%3Cpath d='M90 12 L168 90 L90 168 L12 90 Z'/%3E%3Ccircle cx='90' cy='90' r='34'/%3E%3Ccircle cx='90' cy='90' r='16'/%3E%3Cpath d='M90 40 C98 58 98 70 90 74 C82 70 82 58 90 40 Z'/%3E%3Cpath d='M90 140 C98 122 98 110 90 106 C82 110 82 122 90 140 Z'/%3E%3Cpath d='M40 90 C58 82 70 82 74 90 C70 98 58 98 40 90 Z'/%3E%3Cpath d='M140 90 C122 82 110 82 106 90 C110 98 122 98 140 90 Z'/%3E%3Cpath d='M55 55 C72 60 77 65 79 79 C65 77 60 72 55 55 Z'/%3E%3Cpath d='M125 55 C120 72 115 77 101 79 C103 65 108 60 125 55 Z'/%3E%3Cpath d='M55 125 C60 108 65 103 79 101 C77 115 72 120 55 125 Z'/%3E%3Cpath d='M125 125 C108 120 103 115 101 101 C115 103 120 108 125 125 Z'/%3E%3Ccircle cx='90' cy='90' r='3.5' fill='%239C5425' fill-opacity='0.11'/%3E%3Ccircle cx='0' cy='0' r='16'/%3E%3Ccircle cx='180' cy='0' r='16'/%3E%3Ccircle cx='0' cy='180' r='16'/%3E%3Ccircle cx='180' cy='180' r='16'/%3E%3C/g%3E%3C/svg%3E");
+  background-attachment: fixed;
+  background-repeat: no-repeat, no-repeat, no-repeat, repeat;
+  background-size: auto, auto, auto, 180px 180px;
+}
+
+html.dark .vedic-canvas {
+  background-image:
+    radial-gradient(ellipse 80% 42% at 50% -6%, rgba(224, 143, 85, 0.16), transparent 72%),
+    radial-gradient(circle at 10% 38%, rgba(164, 75, 32, 0.10), transparent 48%),
+    radial-gradient(circle at 90% 70%, rgba(110, 185, 172, 0.06), transparent 50%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='none' stroke='%23E3A15E' stroke-opacity='0.075' stroke-width='0.9'%3E%3Cpath d='M90 12 L168 90 L90 168 L12 90 Z'/%3E%3Ccircle cx='90' cy='90' r='34'/%3E%3Ccircle cx='90' cy='90' r='16'/%3E%3Cpath d='M90 40 C98 58 98 70 90 74 C82 70 82 58 90 40 Z'/%3E%3Cpath d='M90 140 C98 122 98 110 90 106 C82 110 82 122 90 140 Z'/%3E%3Cpath d='M40 90 C58 82 70 82 74 90 C70 98 58 98 40 90 Z'/%3E%3Cpath d='M140 90 C122 82 110 82 106 90 C110 98 122 98 140 90 Z'/%3E%3Cpath d='M55 55 C72 60 77 65 79 79 C65 77 60 72 55 55 Z'/%3E%3Cpath d='M125 55 C120 72 115 77 101 79 C103 65 108 60 125 55 Z'/%3E%3Cpath d='M55 125 C60 108 65 103 79 101 C77 115 72 120 55 125 Z'/%3E%3Cpath d='M125 125 C108 120 103 115 101 101 C115 103 120 108 125 125 Z'/%3E%3Ccircle cx='90' cy='90' r='3.5' fill='%23E3A15E' fill-opacity='0.09'/%3E%3Ccircle cx='0' cy='0' r='16'/%3E%3Ccircle cx='180' cy='0' r='16'/%3E%3Ccircle cx='0' cy='180' r='16'/%3E%3Ccircle cx='180' cy='180' r='16'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.prose-measure {
+  max-width: 68ch;
+}
+
+.drop-cap::first-letter {
+  font-family: var(--font-display);
+  font-weight: 600;
+  float: left;
+  font-size: 3.5rem;
+  line-height: 0.84;
+  padding-right: 0.65rem;
+  padding-top: 0.25rem;
+  color: var(--color-saffron);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

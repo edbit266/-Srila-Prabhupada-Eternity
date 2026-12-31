@@ -1,0 +1,13 @@
+{
+  "appId": "com.prabhupada.eternity",
+  "appName": "Шрила Прабхупада Вечность",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#FBF8F1",
+    "allowMixedContent": false
+  }
+}
