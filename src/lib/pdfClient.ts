@@ -103,3 +103,81 @@ export async function extractPdfTextLocally(
     cleanup();
   }
 }
+
+/**
+ * Extracts normalized single-page text from an already-opened PDFDocumentProxy
+ * for progressive, non-blocking in-book search.
+ */
+export async function extractPdfPageText(
+  doc: PDFDocumentProxy,
+  pageNum: number
+): Promise<string> {
+  const page = await doc.getPage(pageNum);
+  try {
+    const content = await page.getTextContent();
+    const parts: string[] = [];
+    for (const item of content.items) {
+      if ('str' in item && item.str) {
+        parts.push(item.str);
+      }
+    }
+    return parts.join(' ').replace(/\s{2,}/g, ' ').trim();
+  } finally {
+    page.cleanup();
+  }
+}
+
+export interface RawPdfOutlineItem {
+  title: string;
+  page: number; // 1-based
+}
+
+/**
+ * Reads nested PDF bookmarks/outline into a flat list of (title, 1-based page)
+ * entries so chapter search works immediately even on huge PDFs or scans with TOC.
+ */
+export async function extractPdfOutline(
+  doc: PDFDocumentProxy
+): Promise<RawPdfOutlineItem[]> {
+  const result: RawPdfOutlineItem[] = [];
+  try {
+    const outline = await doc.getOutline();
+    if (!outline || outline.length === 0) return result;
+
+    const visit = async (items: typeof outline) => {
+      for (const item of items) {
+        if (result.length >= 600) return;
+        let pageNum: number | null = null;
+        try {
+          let dest = item.dest;
+          if (typeof dest === 'string') {
+            dest = await doc.getDestination(dest);
+          }
+          if (Array.isArray(dest) && dest[0]) {
+            const ref = dest[0];
+            if (typeof ref === 'number') {
+              pageNum = ref + 1;
+            } else if (typeof ref === 'object') {
+              const idx = await doc.getPageIndex(ref);
+              pageNum = idx + 1;
+            }
+          }
+        } catch {
+          // ignore broken bookmark destination
+        }
+        if (item.title && pageNum !== null && pageNum >= 1 && pageNum <= doc.numPages) {
+          result.push({ title: item.title.trim(), page: pageNum });
+        }
+        if (item.items && item.items.length > 0) {
+          await visit(item.items);
+        }
+      }
+    };
+
+    await visit(outline);
+  } catch {
+    // PDF has no outline or unsupported structure
+  }
+  return result;
+}
+

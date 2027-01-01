@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header } from './components/Header';
 import { OfflineBanner } from './components/OfflineBanner';
@@ -15,6 +15,7 @@ import { AudioPlayerBar } from './components/eternity/AudioPlayerBar';
 import { BottomDockNav } from './components/eternity/BottomDockNav';
 import { UpdateModal } from './components/eternity/UpdateModal';
 import { GreetingAudioManager } from './components/eternity/GreetingAudioManager';
+import { FullscreenAudioPlayer } from './components/eternity/FullscreenAudioPlayer';
 import { EternityProvider, useEternity } from './context/EternityContext';
 import type { EternityTab } from './types/eternity';
 
@@ -22,8 +23,12 @@ function EternityShell() {
   const { ready, currentAudio } = useEternity();
   const [activeTab, setActiveTab] = useState<EternityTab>('home');
   const [updateOpen, setUpdateOpen] = useState(false);
+  const [audioPlayerOpen, setAudioPlayerOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [pendingTarget, setPendingTarget] = useState<{ tab: EternityTab; id: string } | null>(null);
+
+  const touchStartXRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -48,8 +53,37 @@ function EternityShell() {
 
   const activeHighlight = pendingTarget && pendingTarget.tab === activeTab ? pendingTarget.id : null;
 
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) {
+      touchStartXRef.current = null;
+      touchStartYRef.current = null;
+      return;
+    }
+    touchStartXRef.current = e.touches[0].clientX;
+    touchStartYRef.current = e.touches[0].clientY;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartXRef.current === null || touchStartYRef.current === null) return;
+    const endX = e.changedTouches[0].clientX;
+    const endY = e.changedTouches[0].clientY;
+    const diffX = endX - touchStartXRef.current;
+    const diffY = endY - touchStartYRef.current;
+    touchStartXRef.current = null;
+    touchStartYRef.current = null;
+
+    // Swipe left (significant horizontal left motion and minimal vertical deviation)
+    if (diffX < -75 && Math.abs(diffX) > Math.abs(diffY) * 1.3) {
+      setAudioPlayerOpen(true);
+    }
+  };
+
   return (
-    <div className="min-h-dvh w-full max-w-full overflow-x-clip vedic-canvas text-ink flex flex-col">
+    <div
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      className="min-h-dvh w-full max-w-full overflow-x-clip vedic-canvas text-ink flex flex-col"
+    >
       <Header
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
@@ -123,7 +157,7 @@ function EternityShell() {
         </footer>
       </main>
 
-      <AudioPlayerBar />
+      <AudioPlayerBar onOpenFullscreen={() => setAudioPlayerOpen(true)} />
       <GreetingAudioManager />
       <BottomDockNav
         activeTab={activeTab}
@@ -131,6 +165,11 @@ function EternityShell() {
         onNavigateToHit={handleNavigateToHit}
       />
       <UpdateModal open={updateOpen} onClose={() => setUpdateOpen(false)} onNotify={notify} />
+      <FullscreenAudioPlayer
+        open={audioPlayerOpen}
+        onClose={() => setAudioPlayerOpen(false)}
+        onNotify={notify}
+      />
 
       {toast && (
         <div

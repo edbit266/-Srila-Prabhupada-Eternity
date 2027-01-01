@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
-import { ChevronLeft, ChevronRight, Loader2, Maximize2, Minimize2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Loader2, Maximize2, Minimize2, Search, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { openPdfFromBlob } from '../../lib/pdfClient';
 
 interface PdfCanvasViewerProps {
@@ -8,9 +8,12 @@ interface PdfCanvasViewerProps {
   title?: string;
   fileName?: string;
   initialPage?: number; // 1-based
+  targetPage?: { page: number; nonce: number } | null;
   fullscreen?: boolean;
   onFullscreenChange?: (open: boolean) => void;
   onPageChange?: (page: number, totalPages: number) => void;
+  onDocumentReady?: (doc: PDFDocumentProxy | null) => void;
+  onOpenSearch?: () => void;
 }
 
 export function PdfCanvasViewer({
@@ -18,9 +21,12 @@ export function PdfCanvasViewer({
   title,
   fileName,
   initialPage = 1,
+  targetPage,
   fullscreen,
   onFullscreenChange,
   onPageChange,
+  onDocumentReady,
+  onOpenSearch,
 }: PdfCanvasViewerProps) {
   const inlineContainerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -37,6 +43,8 @@ export function PdfCanvasViewer({
   const zoomRef = useRef<number>(1);
   const onPageChangeRef = useRef(onPageChange);
   onPageChangeRef.current = onPageChange;
+  const onDocumentReadyRef = useRef(onDocumentReady);
+  onDocumentReadyRef.current = onDocumentReady;
 
   const [internalFullscreen, setInternalFullscreen] = useState(false);
   const isFullscreen = fullscreen !== undefined ? fullscreen : internalFullscreen;
@@ -156,15 +164,18 @@ export function PdfCanvasViewer({
         setPageNum(startPage);
         setPageInput(String(startPage));
         setLoadingDoc(false);
+        onDocumentReadyRef.current?.(doc);
       })
       .catch(() => {
         if (!active) return;
         setErrorMsg('Не удалось открыть PDF-файл. Возможно, файл повреждён или не хватает памяти устройства.');
         setLoadingDoc(false);
+        onDocumentReadyRef.current?.(null);
       });
 
     return () => {
       active = false;
+      onDocumentReadyRef.current?.(null);
       if (renderTaskRef.current) {
         try {
           renderTaskRef.current.cancel();
@@ -258,6 +269,12 @@ export function PdfCanvasViewer({
     },
     [numPages, pageNum]
   );
+
+  // External page jump (used by in-book search)
+  useEffect(() => {
+    if (!targetPage || numPages <= 0) return;
+    goToPage(targetPage.page);
+  }, [targetPage?.page, targetPage?.nonce, numPages]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Keyboard navigation & Escape exit inside fullscreen
   useEffect(() => {
@@ -498,6 +515,16 @@ export function PdfCanvasViewer({
             </p>
 
             <div className="flex items-center gap-1 shrink-0">
+              {onOpenSearch && (
+                <button
+                  type="button"
+                  aria-label="Поиск по книге"
+                  onClick={onOpenSearch}
+                  className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white inline-flex items-center justify-center backdrop-blur-sm cursor-pointer mr-0.5"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label="Уменьшить масштаб"

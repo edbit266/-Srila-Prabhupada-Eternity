@@ -1,4 +1,4 @@
-import { Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
+import { Maximize2, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
 
 function formatTime(sec: number): string {
@@ -11,7 +11,11 @@ function formatTime(sec: number): string {
 
 const RATES = [0.75, 1, 1.25, 1.5, 2];
 
-export function AudioPlayerBar() {
+interface AudioPlayerBarProps {
+  onOpenFullscreen?: () => void;
+}
+
+export function AudioPlayerBar({ onOpenFullscreen }: AudioPlayerBarProps) {
   const {
     currentAudio,
     audioQueue,
@@ -102,6 +106,16 @@ export function AudioPlayerBar() {
         </div>
 
         <div className="flex items-center justify-end gap-2 shrink-0">
+          {onOpenFullscreen && (
+            <button
+              type="button"
+              onClick={onOpenFullscreen}
+              aria-label="Открыть плеер на весь экран"
+              className="p-2 rounded-lg bg-player-border/80 hover:bg-player-border text-on-accent inline-flex items-center justify-center cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+          )}
           <select
             value={playbackRate}
             onChange={(e) => setPlaybackRate(Number(e.target.value))}

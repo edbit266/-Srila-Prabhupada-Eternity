@@ -15,9 +15,22 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { splitChapters } from '../../lib/eternityFileParser';
 import { blobGet, formatBytes } from '../../lib/eternityStore';
-import { extractPdfTextLocally } from '../../lib/pdfClient';
+import { extractPdfOutline, extractPdfPageText, extractPdfTextLocally } from '../../lib/pdfClient';
+import {
+  buildBookSearchIndex,
+  buildHighlightRegex,
+  extractOutlineChapterNumbers,
+  normalizeSearchText,
+  searchIndexedBook,
+  searchPdfPages,
+  type BookSearchMatch,
+  type BookSearchMatchKind,
+  type CachedPdfPage,
+  type PdfOutlineEntry,
+} from '../../lib/bookSearch';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
 import type { EternityBookVolume, ReadingPosition } from '../../types/eternity';
 
@@ -35,12 +48,12 @@ interface BookReaderProps {
   onNotify: (msg: string) => void;
 }
 
-interface BookSearchMatch {
-  chapterIdx: number;
-  pageIdx: number;
-  chapterTitle: string;
-  snippet: string;
-}
+const MATCH_KIND_LABELS: Record<BookSearchMatchKind, string> = {
+  page: 'Страница',
+  chapter: 'Глава',
+  verse: 'Стих',
+  text: 'Текст',
+};
 
 const CHARS_PER_PAGE = 1750;
 
@@ -91,34 +104,20 @@ function splitChapterIntoPages(content: string): string[] {
   return pages.length > 0 ? pages : [cleaned];
 }
 
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function renderHighlighted(text: string, query: string): React.ReactNode {
-  const q = query.trim();
-  if (q.length < 2) return text;
-  const re = new RegExp(`(${escapeRegExp(q)})`, 'gi');
+  const re = buildHighlightRegex(query);
+  if (!re) return text;
   const parts = text.split(re);
   if (parts.length <= 1) return text;
   return parts.map((part, idx) =>
     idx % 2 === 1 ? (
-      <mark key={idx} className="bg-saffron/25 text-ink rounded-[2px] px-0.5">
+      <mark key={idx} className="bg-saffron/30 text-ink rounded-[2px] px-0.5 font-medium">
         {part}
       </mark>
     ) : (
       part
     )
   );
-}
-
-function snippetAround(haystack: string, q: string): string {
-  const clean = haystack.replace(/\s+/g, ' ').trim();
-  const idx = clean.toLowerCase().indexOf(q.toLowerCase());
-  if (idx < 0) return clean.slice(0, 150);
-  const start = Math.max(0, idx - 48);
-  const end = Math.min(clean.length, idx + q.length + 100);
-  return `${start > 0 ? '…' : ''}${clean.slice(start, end)}${end < clean.length ? '…' : ''}`;
 }
 
 export function BookReader({
@@ -153,6 +152,22 @@ export function BookReader({
   // PDF state (rendered locally via PDF.js — works offline on Android APK with no 10 MB limit!)
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfDocInstance, setPdfDocInstance] = useState<PDFDocumentProxy | null>(null);
+  const [pdfTargetPage, setPdfTargetPage] = useState<{ page: number; nonce: number } | null>(null);
+  const [pdfCachedPages, setPdfCachedPages] = useState<CachedPdfPage[]>([]);
+  const [pdfOutline, setPdfOutline] = useState<PdfOutlineEntry[]>([]);
+  const [pdfIndexing, setPdfIndexing] = useState(false);
+  const [pdfIndexDone, setPdfIndexDone] = useState(false);
+  const [pdfIndexProgress, setPdfIndexProgress] = useState<{ done: number; total: number }>({
+    done: 0,
+    total: 0,
+  });
+  const [pdfHasAnyText, setPdfHasAnyText] = useState(true);
+  const pdfIndexStartedRef = useRef<string | null>(null);
+  const pdfIndexDoneRef = useRef(false);
+  pdfIndexDoneRef.current = pdfIndexDone;
+  const searchOpenRef = useRef(false);
+  searchOpenRef.current = searchOpen;
   const [extracting, setExtracting] = useState(false);
   const [extractProgress, setExtractProgress] = useState('');
 
@@ -187,7 +202,7 @@ export function BookReader({
     };
   }, []);
 
-  // Reset position when switching books
+  // Reset position & search caches when switching books
   useEffect(() => {
     const c = Math.max(0, Math.min(initialPosition?.chapterIdx ?? 0, book.chapters.length - 1));
     setChapterIdx(c);
@@ -195,6 +210,14 @@ export function BookReader({
     setSearchQuery('');
     setActiveMatchIdx(0);
     setTocQuery('');
+    setPdfTargetPage(null);
+    setPdfCachedPages([]);
+    setPdfOutline([]);
+    setPdfIndexing(false);
+    setPdfIndexDone(false);
+    setPdfIndexProgress({ done: 0, total: 0 });
+    setPdfHasAnyText(true);
+    pdfIndexStartedRef.current = null;
   }, [book.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Precompute paginated structure for the whole book
@@ -248,44 +271,106 @@ export function BookReader({
     };
   }, [book.id, book.fileFormat, book.hasLocalBlob]);
 
-  // In-book search matches across ALL chapters & pages
-  const searchMatches = useMemo<BookSearchMatch[]>(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (q.length < 2) return [];
-    const results: BookSearchMatch[] = [];
+  // Build fast pre-normalized index once per book so every query executes in < 2 ms
+  const bookSearchIndex = useMemo(
+    () => buildBookSearchIndex(book, paginatedChapters),
+    [book, paginatedChapters]
+  );
 
-    for (let cIdx = 0; cIdx < book.chapters.length; cIdx++) {
-      const ch = book.chapters[cIdx];
-      const pages = paginatedChapters[cIdx] || [];
-      const titleMatch = ch.title.toLowerCase().includes(q);
-      let addedTitleHit = false;
+  // Lazily index open PDF document in the background when the user opens Search (or starts typing)
+  useEffect(() => {
+    if (!isRawPdfView || !pdfDocInstance || !searchOpen) return;
+    if (pdfIndexStartedRef.current === book.id) return;
+    pdfIndexStartedRef.current = book.id;
 
-      for (let pIdx = 0; pIdx < pages.length; pIdx++) {
-        const text = pages[pIdx];
-        if (text.toLowerCase().includes(q)) {
-          results.push({
-            chapterIdx: cIdx,
-            pageIdx: pIdx,
-            chapterTitle: ch.title,
-            snippet: snippetAround(text, q),
+    let cancelled = false;
+    const doc = pdfDocInstance;
+    const total = doc.numPages;
+
+    const runIndex = async () => {
+      setPdfIndexing(true);
+      setPdfIndexDone(false);
+      setPdfIndexProgress({ done: 0, total });
+
+      // 1) Read PDF bookmarks/outline immediately for instant chapter jumps
+      const rawOutline = await extractPdfOutline(doc);
+      if (cancelled) return;
+      if (rawOutline.length > 0) {
+        setPdfOutline(
+          rawOutline.map((o) => ({
+            title: o.title,
+            normTitle: normalizeSearchText(o.title),
+            page: o.page,
+            chapterNumbers: extractOutlineChapterNumbers(o.title),
+          }))
+        );
+      }
+
+      // 2) Scan pages progressively in small batches so hits appear live without freezing UI
+      const collected: CachedPdfPage[] = [];
+      let totalChars = 0;
+      const FLUSH_EVERY = 10;
+
+      for (let p = 1; p <= total; p += 1) {
+        if (cancelled) return;
+        try {
+          const rawText = await extractPdfPageText(doc, p);
+          if (rawText) totalChars += rawText.length;
+          collected.push({
+            page: p,
+            rawText,
+            normText: normalizeSearchText(rawText),
           });
-          if (pIdx === 0) addedTitleHit = true;
+        } catch {
+          collected.push({ page: p, rawText: '', normText: '' });
+        }
+
+        if (p === 1 || p % FLUSH_EVERY === 0 || p === total) {
+          setPdfCachedPages([...collected]);
+          setPdfIndexProgress({ done: p, total });
+          // Yield to browser paint/input loop
+          await new Promise((resolve) => window.setTimeout(resolve, 0));
         }
       }
 
-      if (titleMatch && !addedTitleHit) {
-        results.push({
-          chapterIdx: cIdx,
-          pageIdx: 0,
-          chapterTitle: ch.title,
-          snippet: (pages[0] || '').replace(/\s+/g, ' ').slice(0, 140),
-        });
+      if (!cancelled) {
+        setPdfHasAnyText(totalChars > 20);
+        setPdfIndexing(false);
+        setPdfIndexDone(true);
       }
+    };
 
-      if (results.length >= 120) break;
+    void runIndex();
+
+    return () => {
+      cancelled = true;
+      if (pdfIndexStartedRef.current === book.id && !pdfIndexDoneRef.current) {
+        pdfIndexStartedRef.current = null;
+      }
+    };
+  }, [isRawPdfView, pdfDocInstance, searchOpen, book.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Unified instant search matches (text/FB2/TXT/built-in OR live PDF pages + outline)
+  const searchMatches = useMemo<BookSearchMatch[]>(() => {
+    if (!searchQuery.trim()) return [];
+    if (isRawPdfView && pdfDocInstance) {
+      return searchPdfPages(
+        pdfCachedPages,
+        pdfOutline,
+        pdfDocInstance.numPages,
+        searchQuery,
+        150
+      );
     }
-    return results;
-  }, [searchQuery, book.chapters, paginatedChapters]);
+    return searchIndexedBook(bookSearchIndex, searchQuery, 150);
+  }, [
+    searchQuery,
+    isRawPdfView,
+    pdfDocInstance,
+    pdfCachedPages,
+    pdfOutline,
+    bookSearchIndex,
+  ]);
 
   const jumpTo = useCallback(
     (nextChapterIdx: number, nextPageIdx = 0) => {
@@ -332,7 +417,10 @@ export function BookReader({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTextFullscreen(false);
+      if (e.key === 'Escape') {
+        if (searchOpenRef.current) setSearchOpen(false);
+        else setTextFullscreen(false);
+      }
     };
     window.addEventListener('keydown', onEsc);
     return () => {
@@ -448,13 +536,38 @@ export function BookReader({
     }
   };
 
-  const handleSelectMatch = (idx: number) => {
-    if (searchMatches.length === 0) return;
-    const wrapped = (idx + searchMatches.length) % searchMatches.length;
-    setActiveMatchIdx(wrapped);
-    const m = searchMatches[wrapped];
-    jumpTo(m.chapterIdx, m.pageIdx);
-  };
+  const handleSelectMatch = useCallback(
+    (idx: number) => {
+      if (searchMatches.length === 0) return;
+      const wrapped = (idx + searchMatches.length) % searchMatches.length;
+      setActiveMatchIdx(wrapped);
+      const m = searchMatches[wrapped];
+
+      if (isRawPdfView && pdfDocInstance) {
+        setPdfTargetPage({ page: m.globalPage, nonce: Date.now() });
+        return;
+      }
+
+      jumpTo(m.chapterIdx, m.pageIdx);
+
+      // Scroll straight to the highlighted word/verse (works in both inline & fullscreen modes!)
+      window.setTimeout(() => {
+        const container = textFullscreen ? fsTextScrollRef.current : sheetRef.current;
+        const firstMark = container?.querySelector('mark');
+        if (firstMark) {
+          firstMark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else if (textFullscreen && fsTextScrollRef.current) {
+          fsTextScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      }, 90);
+    },
+    [searchMatches, isRawPdfView, pdfDocInstance, jumpTo, textFullscreen]
+  );
+
+  const openSearchPanel = useCallback(() => {
+    setSearchOpen(true);
+    window.setTimeout(() => searchInputRef.current?.focus(), 60);
+  }, []);
 
   const handleExtractPdf = async () => {
     if (book.fileFormat !== 'pdf') return;
@@ -540,8 +653,8 @@ export function BookReader({
           <button
             type="button"
             onClick={() => {
-              setSearchOpen((v) => !v);
-              window.setTimeout(() => searchInputRef.current?.focus(), 60);
+              if (searchOpen) setSearchOpen(false);
+              else openSearchPanel();
             }}
             className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
               searchOpen || searchQuery
@@ -628,14 +741,18 @@ export function BookReader({
         </div>
       </div>
 
-      {/* Dedicated In-Book Search Panel */}
+      {/* Dedicated In-Book Search Panel (works inline AND floats above fullscreen text/PDF!) */}
       {searchOpen && (
         <section
           aria-label="Поиск внутри книги"
-          className="rounded-xl border border-rule bg-sheet p-4 space-y-3 shadow-sm"
+          className={
+            pdfFullscreen || textFullscreen
+              ? 'fixed top-[max(0.75rem,env(safe-area-inset-top))] left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-full sm:max-w-2xl z-[140] rounded-xl border border-rule bg-sheet/95 backdrop-blur-md p-3.5 space-y-2.5 shadow-2xl'
+              : 'rounded-xl border border-rule bg-sheet p-4 space-y-3 shadow-sm'
+          }
         >
           <div className="flex items-center gap-2">
-            <div className="relative flex-1">
+            <div className="relative flex-1 min-w-0">
               <Search className="w-4 h-4 text-graphite absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 ref={searchInputRef}
@@ -645,7 +762,16 @@ export function BookReader({
                   setSearchQuery(e.target.value);
                   setActiveMatchIdx(0);
                 }}
-                placeholder="Введите главу, стих (например 2.13, 18.66) или слово в тексте…"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && searchMatches.length > 0) {
+                    e.preventDefault();
+                    handleSelectMatch(e.shiftKey ? activeMatchIdx - 1 : activeMatchIdx);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setSearchOpen(false);
+                  }
+                }}
+                placeholder="Страница (42), глава (глава 2), стих (18.66) или слово…"
                 className="w-full h-10 pl-9 pr-9 text-sm bg-paper border border-rule rounded-lg text-ink placeholder:text-graphite/75 focus:border-saffron"
               />
               {searchQuery && (
@@ -665,8 +791,8 @@ export function BookReader({
 
             {searchMatches.length > 0 && (
               <div className="flex items-center gap-1 shrink-0">
-                <span className="text-xs font-mono-tabular text-graphite px-1.5">
-                  {activeMatchIdx + 1} / {searchMatches.length}
+                <span className="text-xs font-mono-tabular text-graphite px-1">
+                  {activeMatchIdx + 1}/{searchMatches.length}
                 </span>
                 <button
                   type="button"
@@ -691,24 +817,49 @@ export function BookReader({
               type="button"
               onClick={() => setSearchOpen(false)}
               aria-label="Скрыть поиск"
-              className="w-9 h-9 rounded-lg hover:bg-sand inline-flex items-center justify-center text-graphite cursor-pointer"
+              className="w-9 h-9 rounded-lg hover:bg-sand inline-flex items-center justify-center text-graphite cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {searchQuery.trim().length >= 2 && (
+          {/* Indexing status for PDF books or quick search examples */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-graphite">
+            <span>
+              Примеры: <strong className="text-ink font-medium">15</strong> ·{' '}
+              <strong className="text-ink font-medium">стр 20</strong> ·{' '}
+              <strong className="text-ink font-medium">глава 2</strong> ·{' '}
+              <strong className="text-ink font-medium">18.66</strong> · слово
+            </span>
+            {isRawPdfView && pdfIndexing && (
+              <span className="font-mono-tabular text-saffron">
+                Индексация PDF: {pdfIndexProgress.done} / {pdfIndexProgress.total} стр.
+              </span>
+            )}
+            {isRawPdfView && pdfIndexDone && !pdfHasAnyText && (
+              <span className="text-maroon">
+                PDF без текстового слоя (скан) — работает переход по номеру страницы
+              </span>
+            )}
+          </div>
+
+          {searchQuery.trim().length >= 1 && (
             <div className="max-h-60 overflow-y-auto divide-y divide-rule border border-rule rounded-lg bg-paper">
               {searchMatches.length === 0 ? (
                 <p className="p-4 text-xs text-graphite text-center">
-                  В этой книге совпадений по «{searchQuery}» не найдено.
-                  {book.isSummaryOnly &&
-                    ' Помните, что встроенные книги содержат обзор и ключевые стихи — для полного поиска загрузите полный FB2/TXT файл или откройте издание на Vedabase.io.'}
+                  {isRawPdfView && pdfIndexing
+                    ? `Ищем «${searchQuery}» по страницам PDF (${pdfIndexProgress.done} / ${pdfIndexProgress.total})…`
+                    : isRawPdfView && pdfIndexDone && !pdfHasAnyText
+                    ? `В этом PDF-скане нет текстового слоя для поиска слов. Введите номер страницы (например «15» или «стр 15») для быстрого перехода.`
+                    : `В этой книге совпадений по «${searchQuery}» не найдено.`}
+                  {!isRawPdfView &&
+                    book.isSummaryOnly &&
+                    ' Встроенные книги содержат обзор глав и ключевые стихи — для поиска по полному тексту загрузите FB2/PDF/TXT или откройте издание на Vedabase.io.'}
                 </p>
               ) : (
                 searchMatches.map((m, idx) => (
                   <button
-                    key={`${m.chapterIdx}-${m.pageIdx}-${idx}`}
+                    key={`${m.kind}-${m.chapterIdx}-${m.globalPage}-${idx}`}
                     type="button"
                     onClick={() => handleSelectMatch(idx)}
                     className={`w-full text-left px-3.5 py-2.5 transition-colors space-y-0.5 cursor-pointer ${
@@ -716,10 +867,25 @@ export function BookReader({
                     }`}
                   >
                     <p className="text-xs text-graphite flex items-center justify-between gap-2">
-                      <span className="font-medium text-saffron truncate">{m.chapterTitle}</span>
-                      <span className="font-mono-tabular shrink-0">Стр. {m.pageIdx + 1}</span>
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded shrink-0 ${
+                            m.kind === 'page'
+                              ? 'bg-teal/15 text-teal'
+                              : m.kind === 'chapter'
+                              ? 'bg-saffron/15 text-saffron'
+                              : m.kind === 'verse'
+                              ? 'bg-maroon/15 text-maroon'
+                              : 'bg-rule text-graphite'
+                          }`}
+                        >
+                          {MATCH_KIND_LABELS[m.kind]}
+                        </span>
+                        <span className="font-medium text-ink truncate">{m.chapterTitle}</span>
+                      </span>
+                      <span className="font-mono-tabular shrink-0">Стр. {m.globalPage}</span>
                     </p>
-                    <p className="text-xs text-ink line-clamp-2">
+                    <p className="text-xs text-ink/90 line-clamp-2">
                       {renderHighlighted(m.snippet, searchQuery)}
                     </p>
                   </button>
@@ -862,8 +1028,11 @@ export function BookReader({
                 title={book.title}
                 fileName={book.fileName}
                 initialPage={(initialPosition?.pageIdx ?? 0) + 1}
+                targetPage={pdfTargetPage}
                 fullscreen={pdfFullscreen}
                 onFullscreenChange={setPdfFullscreen}
+                onDocumentReady={setPdfDocInstance}
+                onOpenSearch={openSearchPanel}
                 onPageChange={(nextPdfPage) => {
                   if (book.chapters.length <= 1) {
                     savePositionRef.current({ chapterIdx: 0, pageIdx: nextPdfPage - 1 });
@@ -1075,6 +1244,16 @@ export function BookReader({
               </p>
 
               <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={openSearchPanel}
+                  aria-label="Поиск по книге"
+                  className={`w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer ${
+                    searchOpen || searchQuery ? 'bg-saffron-solid text-on-accent' : 'bg-sand text-ink'
+                  }`}
+                >
+                  <Search className="w-3.5 h-3.5" />
+                </button>
                 <button
                   type="button"
                   onClick={() => setFontSize((s) => Math.max(12, s - 2))}
