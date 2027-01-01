@@ -422,7 +422,7 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
             <form onSubmit={(e) => void handleAddBook(e)} className="space-y-4">
               {addMode === 'file' ? (
                 <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-ink">Файл книги (.fb2, .pdf, .txt, .md, .html)</label>
+                  <label className="text-xs font-medium text-ink">Файл книги (.fb2, .pdf до 500 МБ, .txt, .md, .html)</label>
                   <input
                     ref={fileInputRef}
                     type="file"
