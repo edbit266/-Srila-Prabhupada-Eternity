@@ -141,6 +141,36 @@ html.dark .vedic-canvas {
   scrollbar-width: none;
 }
 
+@keyframes pageTurnNext {
+  from {
+    opacity: 0.72;
+    transform: translateX(22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes pageTurnPrev {
+  from {
+    opacity: 0.72;
+    transform: translateX(-22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-page-next {
+  animation: pageTurnNext 0.22s ease-out;
+}
+
+.animate-page-prev {
+  animation: pageTurnPrev 0.22s ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

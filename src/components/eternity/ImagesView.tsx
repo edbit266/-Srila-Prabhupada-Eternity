@@ -239,55 +239,63 @@ export function ImagesView({ highlightId, onNotify }: ImagesViewProps) {
         </div>
       )}
 
-      {/* Lightbox */}
+      {/* Full-Screen Lightbox */}
       {lightbox && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-[110] flex flex-col bg-black text-white pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
           role="dialog"
           aria-modal="true"
-          onClick={() => setLightbox(null)}
+          aria-label={lightbox.item.title}
         >
-          <div
-            className="max-w-4xl w-full bg-paper rounded-xl overflow-hidden shadow-2xl border border-rule"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="bg-player flex items-center justify-center max-h-[70vh] overflow-hidden">
-              {lightbox.url && (
-                <img
-                  src={lightbox.url}
-                  alt={lightbox.item.title}
-                  referrerPolicy="no-referrer"
-                  className="max-h-[70vh] w-auto object-contain"
-                />
-              )}
+          <div className="flex items-center justify-between gap-2 px-4 py-3 bg-gradient-to-b from-black/80 to-transparent shrink-0">
+            <div className="min-w-0">
+              <p className="text-[11px] text-saffron font-medium">{lightbox.item.categoryLabel}</p>
+              <h2 className="font-display text-xl sm:text-2xl font-semibold text-white truncate">
+                {lightbox.item.title}
+              </h2>
             </div>
-            <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <p className="text-xs text-saffron font-medium">{lightbox.item.categoryLabel}</p>
-                <h2 className="font-display text-2xl font-semibold text-ink">{lightbox.item.title}</h2>
-                {lightbox.item.caption && <p className="text-sm text-graphite">{lightbox.item.caption}</p>}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {lightbox.url && (
-                  <a
-                    href={lightbox.url}
-                    download={lightbox.item.fileName || `${lightbox.item.title}.jpg`}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Скачать
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setLightbox(null)}
-                  className="px-3.5 py-2 text-xs font-medium bg-sand text-ink hover:bg-rule rounded-lg cursor-pointer"
+            <div className="flex items-center gap-2 shrink-0">
+              {lightbox.url && (
+                <a
+                  href={lightbox.url}
+                  download={lightbox.item.fileName || `${lightbox.item.title}.jpg`}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-saffron-solid text-on-accent rounded-full hover:bg-saffron-hover"
                 >
-                  Закрыть
-                </button>
-              </div>
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Скачать</span>
+                </a>
+              )}
+              <button
+                type="button"
+                aria-label="Закрыть просмотр"
+                onClick={() => setLightbox(null)}
+                className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white inline-flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           </div>
+
+          <div
+            className="flex-1 flex items-center justify-center p-2 overflow-auto"
+            onClick={() => setLightbox(null)}
+          >
+            {lightbox.url && (
+              <img
+                src={lightbox.url}
+                alt={lightbox.item.title}
+                referrerPolicy="no-referrer"
+                onClick={(e) => e.stopPropagation()}
+                className="max-h-full max-w-full object-contain rounded"
+              />
+            )}
+          </div>
+
+          {lightbox.item.caption && (
+            <p className="px-4 py-3 text-xs sm:text-sm text-white/80 text-center bg-gradient-to-t from-black/80 to-transparent shrink-0">
+              {lightbox.item.caption}
+            </p>
+          )}
         </div>
       )}
 

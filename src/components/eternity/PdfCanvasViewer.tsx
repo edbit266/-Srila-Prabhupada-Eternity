@@ -1,51 +1,111 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
-import { ChevronLeft, ChevronRight, Loader2, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Loader2, Maximize2, Minimize2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { openPdfFromBlob } from '../../lib/pdfClient';
 
 interface PdfCanvasViewerProps {
   blob: Blob | null;
+  title?: string;
   fileName?: string;
   initialPage?: number; // 1-based
+  fullscreen?: boolean;
+  onFullscreenChange?: (open: boolean) => void;
   onPageChange?: (page: number, totalPages: number) => void;
 }
 
 export function PdfCanvasViewer({
   blob,
+  title,
   fileName,
   initialPage = 1,
+  fullscreen,
+  onFullscreenChange,
   onPageChange,
 }: PdfCanvasViewerProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const inlineContainerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const renderTaskRef = useRef<RenderTask | null>(null);
   const touchStartXRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+  const lastTapRef = useRef<number>(0);
   const onPageChangeRef = useRef(onPageChange);
   onPageChangeRef.current = onPageChange;
+
+  const [internalFullscreen, setInternalFullscreen] = useState(false);
+  const isFullscreen = fullscreen !== undefined ? fullscreen : internalFullscreen;
+
+  const setFullscreen = useCallback(
+    (next: boolean) => {
+      if (fullscreen === undefined) setInternalFullscreen(next);
+      onFullscreenChange?.(next);
+      // Optionally request browser fullscreen on desktop/Android Chrome; safely ignore rejections in WebView
+      try {
+        if (next && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+          void document.documentElement.requestFullscreen().catch(() => {});
+        } else if (!next && document.fullscreenElement && document.exitFullscreen) {
+          void document.exitFullscreen().catch(() => {});
+        }
+      } catch {
+        // ignore
+      }
+    },
+    [fullscreen, onFullscreenChange]
+  );
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [pageNum, setPageNum] = useState(Math.max(1, initialPage));
   const [pageInput, setPageInput] = useState(String(Math.max(1, initialPage)));
+  const [flipDir, setFlipDir] = useState<'none' | 'next' | 'prev'>('none');
+  const [flipKey, setFlipKey] = useState(0);
   const [zoom, setZoom] = useState(1);
-  const [containerWidth, setContainerWidth] = useState(0);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const [loadingDoc, setLoadingDoc] = useState(false);
   const [renderingPage, setRenderingPage] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Measure available width for automatic crisp fit-to-screen rendering
+  // Show controls whenever entering fullscreen
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
+    if (isFullscreen) {
+      setControlsVisible(true);
+      const prevOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      return () => {
+        document.body.style.overflow = prevOverflow;
+      };
+    }
+    return undefined;
+  }, [isFullscreen]);
+
+  // Measure available stage size (works smoothly both inline & fullscreen!)
+  useEffect(() => {
     const measure = () => {
-      const next = Math.max(240, Math.floor(el.clientWidth - 16));
-      setContainerWidth(next);
+      if (isFullscreen) {
+        setStageSize({
+          width: Math.max(240, window.innerWidth - 16),
+          height: Math.max(240, window.innerHeight - 24),
+        });
+      } else {
+        const el = inlineContainerRef.current || stageRef.current;
+        if (!el) return;
+        setStageSize({
+          width: Math.max(240, Math.floor(el.clientWidth - 16)),
+          height: 0,
+        });
+      }
     };
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    window.addEventListener('resize', measure);
+    const el = inlineContainerRef.current;
+    const ro = el && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (ro && el) ro.observe(el);
+    return () => {
+      window.removeEventListener('resize', measure);
+      ro?.disconnect();
+    };
+  }, [isFullscreen]);
 
   // Load PDF document from local Blob (works completely offline on Android WebView!)
   useEffect(() => {
@@ -98,7 +158,7 @@ export function PdfCanvasViewer({
 
   // Render active page onto canvas
   useEffect(() => {
-    if (!pdfDoc || !canvasRef.current || containerWidth <= 0) return;
+    if (!pdfDoc || !canvasRef.current || stageSize.width <= 0) return;
     let active = true;
 
     const renderPage = async () => {
@@ -117,7 +177,12 @@ export function PdfCanvasViewer({
         if (!active || !canvasRef.current) return;
 
         const baseViewport = page.getViewport({ scale: 1 });
-        const fitScale = containerWidth / baseViewport.width;
+        const fitWidthScale = stageSize.width / baseViewport.width;
+        const fitScale =
+          isFullscreen && stageSize.height > 0
+            ? Math.min(fitWidthScale, stageSize.height / baseViewport.height)
+            : fitWidthScale;
+
         const displayScale = Math.max(0.4, fitScale * zoom);
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
@@ -142,7 +207,6 @@ export function PdfCanvasViewer({
         await task.promise;
         page.cleanup();
       } catch (err) {
-        // Ignore cancelled render tasks when user flips pages quickly
         const name = err instanceof Error ? err.name : '';
         if (name !== 'RenderingCancelledException' && active) {
           setErrorMsg('Не удалось отобразить эту страницу PDF.');
@@ -157,42 +221,101 @@ export function PdfCanvasViewer({
     return () => {
       active = false;
     };
-  }, [pdfDoc, pageNum, containerWidth, zoom]);
+  }, [pdfDoc, pageNum, stageSize.width, stageSize.height, zoom, isFullscreen]);
 
   const goToPage = useCallback(
     (next: number) => {
       if (numPages <= 0) return;
       const clamped = Math.max(1, Math.min(next, numPages));
+      if (clamped !== pageNum) {
+        setFlipDir(clamped > pageNum ? 'next' : 'prev');
+        setFlipKey((k) => k + 1);
+      }
       setPageNum(clamped);
       setPageInput(String(clamped));
       onPageChangeRef.current?.(clamped, numPages);
     },
-    [numPages]
+    [numPages, pageNum]
   );
 
+  // Keyboard navigation & Escape exit inside fullscreen
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setFullscreen(false);
+      } else if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+        e.preventDefault();
+        goToPage(pageNum + 1);
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault();
+        goToPage(pageNum - 1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isFullscreen, pageNum, goToPage, setFullscreen]);
+
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (zoom > 1.15) return; // Allow panning when zoomed in
+    if (zoom > 1.15) return;
     touchStartXRef.current = e.touches[0]?.clientX ?? null;
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
   };
+
   const handleTouchEnd = (e: React.TouchEvent) => {
     if (touchStartXRef.current === null || zoom > 1.15) return;
     const endX = e.changedTouches[0]?.clientX ?? touchStartXRef.current;
-    const diff = endX - touchStartXRef.current;
+    const endY = e.changedTouches[0]?.clientY ?? (touchStartYRef.current ?? 0);
+    const diffX = endX - touchStartXRef.current;
+    const diffY = endY - (touchStartYRef.current ?? endY);
     touchStartXRef.current = null;
-    if (Math.abs(diff) > 60) {
-      goToPage(diff < 0 ? pageNum + 1 : pageNum - 1);
+    touchStartYRef.current = null;
+
+    if (Math.abs(diffX) > 50 && Math.abs(diffX) > Math.abs(diffY) * 1.2) {
+      goToPage(diffX < 0 ? pageNum + 1 : pageNum - 1);
+    }
+  };
+
+  const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    // Ignore clicks on buttons/inputs
+    if ((e.target as HTMLElement).closest('button, input, form, a')) return;
+    if (zoom > 1.15) return;
+
+    const now = Date.now();
+    if (now - lastTapRef.current < 270) {
+      lastTapRef.current = 0;
+      setFullscreen(!isFullscreen);
+      return;
+    }
+    lastTapRef.current = now;
+
+    if (!isFullscreen) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const xRatio = (e.clientX - rect.left) / Math.max(1, rect.width);
+    if (xRatio < 0.25) {
+      goToPage(pageNum - 1);
+    } else if (xRatio > 0.75) {
+      goToPage(pageNum + 1);
+    } else {
+      setControlsVisible((v) => !v);
     }
   };
 
   if (loadingDoc) {
     return (
       <div
-        ref={containerRef}
-        className="w-full min-h-[300px] rounded-xl border border-rule bg-paper flex flex-col items-center justify-center gap-3 p-6 text-center"
+        ref={inlineContainerRef}
+        className={`w-full rounded-xl border border-rule bg-paper flex flex-col items-center justify-center gap-3 p-6 text-center ${
+          isFullscreen ? 'fixed inset-0 z-[120] rounded-none border-0 bg-[#14110E] text-white' : 'min-h-[300px]'
+        }`}
       >
         <Loader2 className="w-7 h-7 text-saffron animate-spin" />
-        <p className="text-sm text-ink font-medium">Открытие PDF-книги…</p>
-        {fileName && <p className="text-xs text-graphite break-all max-w-sm">{fileName}</p>}
+        <p className="text-sm font-medium">Открытие PDF-книги…</p>
+        {fileName && <p className="text-xs opacity-75 break-all max-w-sm">{fileName}</p>}
       </div>
     );
   }
@@ -200,20 +323,199 @@ export function PdfCanvasViewer({
   if (errorMsg) {
     return (
       <div
-        ref={containerRef}
-        className="w-full rounded-xl border border-rule bg-paper p-6 text-center space-y-2"
+        ref={inlineContainerRef}
+        className={`w-full rounded-xl border border-rule bg-paper p-6 text-center space-y-3 ${
+          isFullscreen ? 'fixed inset-0 z-[120] rounded-none border-0 flex flex-col items-center justify-center' : ''
+        }`}
       >
         <p className="text-sm text-maroon font-medium">{errorMsg}</p>
         <p className="text-xs text-graphite">Вы также можете скачать файл и открыть его во внешнем PDF-приложении.</p>
+        {isFullscreen && (
+          <button
+            type="button"
+            onClick={() => setFullscreen(false)}
+            className="px-4 py-2 text-xs font-medium bg-saffron-solid text-on-accent rounded-lg cursor-pointer"
+          >
+            Закрыть
+          </button>
+        )}
       </div>
     );
   }
 
-  if (!pdfDoc) return <div ref={containerRef} />;
+  if (!pdfDoc) return <div ref={inlineContainerRef} />;
 
+  const pageAnimClass =
+    flipDir === 'next' ? 'animate-page-next' : flipDir === 'prev' ? 'animate-page-prev' : '';
+
+  // FULL-SCREEN BOOK MODE
+  if (isFullscreen) {
+    return (
+      <div
+        className="fixed inset-0 z-[120] bg-[#14110E] text-[#F5EFE6] flex flex-col select-none"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title || fileName || 'Чтение PDF на весь экран'}
+      >
+        {/* Top Floating Controls Bar */}
+        <div
+          className={`absolute top-0 left-0 right-0 z-20 transition-all duration-200 bg-gradient-to-b from-black/85 via-black/65 to-transparent pt-[max(0.6rem,env(safe-area-inset-top))] px-3 pb-4 ${
+            controlsVisible ? 'opacity-100 translate-y-0 pointer-events-auto' : 'opacity-0 -translate-y-4 pointer-events-none'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setFullscreen(false)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-medium backdrop-blur-sm cursor-pointer shrink-0"
+            >
+              <Minimize2 className="w-3.5 h-3.5" />
+              Свернуть
+            </button>
+
+            <p className="text-xs font-medium text-white/90 truncate min-w-0 text-center">
+              {title || fileName || 'Книга PDF'}
+            </p>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                aria-label="Уменьшить масштаб"
+                onClick={() => setZoom((z) => Math.max(0.75, Math.round((z - 0.25) * 100) / 100))}
+                className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white inline-flex items-center justify-center backdrop-blur-sm cursor-pointer"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Сбросить масштаб"
+                onClick={() => setZoom(1)}
+                className="px-2 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white text-[11px] font-mono-tabular backdrop-blur-sm cursor-pointer"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                aria-label="Увеличить масштаб"
+                onClick={() => setZoom((z) => Math.min(2.6, Math.round((z + 0.25) * 100) / 100))}
+                className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white inline-flex items-center justify-center backdrop-blur-sm cursor-pointer"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Закрыть полноэкранный режим"
+                onClick={() => setFullscreen(false)}
+                className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white inline-flex items-center justify-center backdrop-blur-sm cursor-pointer ml-0.5"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Full-Screen Book Canvas Stage */}
+        <div
+          ref={stageRef}
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          onClick={handleStageClick}
+          className="flex-1 w-full h-full overflow-auto flex items-center justify-center p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+        >
+          <div key={flipKey} className={`inline-flex items-center justify-center ${pageAnimClass}`}>
+            <canvas ref={canvasRef} className="block rounded-sm shadow-2xl bg-white max-w-none" />
+          </div>
+        </div>
+
+        {renderingPage && (
+          <div className="absolute top-[max(3.6rem,calc(env(safe-area-inset-top)+3.2rem))] right-3 z-20 px-2.5 py-1 rounded-full bg-black/75 text-white/90 text-[11px] flex items-center gap-1.5 backdrop-blur-sm">
+            <Loader2 className="w-3 h-3 animate-spin text-saffron" />
+            Стр. {pageNum}
+          </div>
+        )}
+
+        {/* Discrete floating page counter when controls are hidden */}
+        {!controlsVisible && numPages > 0 && (
+          <div className="absolute bottom-[max(0.6rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-10 px-3 py-1 rounded-full bg-black/55 text-white/80 text-[11px] font-mono-tabular backdrop-blur-sm pointer-events-none">
+            {pageNum} / {numPages}
+          </div>
+        )}
+
+        {/* Bottom Floating Page Flip Controls */}
+        <div
+          className={`absolute bottom-0 left-0 right-0 z-20 transition-all duration-200 bg-gradient-to-t from-black/90 via-black/70 to-transparent px-3 pt-5 pb-[max(0.85rem,env(safe-area-inset-bottom))] space-y-2.5 ${
+            controlsVisible ? 'opacity-100 translate-y-0 pointer-events-auto' : 'opacity-0 translate-y-4 pointer-events-none'
+          }`}
+        >
+          {numPages > 1 && (
+            <input
+              type="range"
+              min={1}
+              max={numPages}
+              value={pageNum}
+              onChange={(e) => goToPage(Number(e.target.value))}
+              aria-label="Перейти на страницу книги"
+              className="w-full accent-saffron cursor-pointer"
+            />
+          )}
+
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={pageNum <= 1}
+              onClick={() => goToPage(pageNum - 1)}
+              className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium rounded-full bg-white/15 hover:bg-white/25 text-white disabled:opacity-35 backdrop-blur-sm cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+              Назад
+            </button>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const parsed = parseInt(pageInput, 10);
+                if (!Number.isNaN(parsed)) goToPage(parsed);
+              }}
+              className="flex items-center gap-1.5 text-xs font-mono-tabular text-white/90"
+            >
+              <input
+                type="text"
+                inputMode="numeric"
+                aria-label="Номер страницы PDF"
+                value={pageInput}
+                onChange={(e) => setPageInput(e.target.value.replace(/[^0-9]/g, ''))}
+                onBlur={() => {
+                  const parsed = parseInt(pageInput, 10);
+                  if (!Number.isNaN(parsed)) goToPage(parsed);
+                  else setPageInput(String(pageNum));
+                }}
+                className="w-12 h-8 text-center text-xs bg-white/15 border border-white/25 rounded-lg text-white"
+              />
+              <span>/ {numPages}</span>
+            </form>
+
+            <button
+              type="button"
+              disabled={pageNum >= numPages}
+              onClick={() => goToPage(pageNum + 1)}
+              className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium rounded-full bg-saffron-solid hover:bg-saffron-hover text-on-accent disabled:opacity-35 cursor-pointer"
+            >
+              Вперёд
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+          <p className="text-[10px] text-center text-white/55">
+            Свайп или касание по краям — листать · по центру — скрыть панель
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // INLINE EMBEDDED VIEW
   return (
-    <div ref={containerRef} className="w-full space-y-3">
-      {/* Compact Page & Zoom Bar */}
+    <div ref={inlineContainerRef} className="w-full space-y-3">
+      {/* Compact Page, Zoom & Fullscreen Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 bg-paper border border-rule rounded-lg px-2.5 py-2">
         <div className="flex items-center gap-1.5">
           <button
@@ -285,16 +587,29 @@ export function PdfCanvasViewer({
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
+          <button
+            type="button"
+            aria-label="Открыть на весь экран"
+            onClick={() => setFullscreen(true)}
+            className="inline-flex items-center gap-1 px-2.5 h-8 rounded-md bg-saffron-solid text-on-accent text-[11px] font-medium hover:bg-saffron-hover cursor-pointer ml-1"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            <span className="hidden min-[390px]:inline">Весь экран</span>
+          </button>
         </div>
       </div>
 
-      {/* Rendered PDF Page Canvas (supports touch swipe!) */}
+      {/* Rendered PDF Page Canvas (supports swipe & double-tap fullscreen!) */}
       <div
+        ref={stageRef}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
+        onClick={handleStageClick}
         className="relative w-full overflow-x-auto rounded-lg border border-rule bg-[#ECE6DA] dark:bg-[#231E18] p-2 flex justify-center min-h-[340px]"
       >
-        <canvas ref={canvasRef} className="block rounded shadow-sm bg-white max-w-none" />
+        <div key={flipKey} className={`inline-flex ${pageAnimClass}`}>
+          <canvas ref={canvasRef} className="block rounded shadow-sm bg-white max-w-none" />
+        </div>
         {renderingPage && (
           <div className="absolute top-3 right-3 px-2.5 py-1 rounded-md bg-sheet/90 border border-rule text-[11px] text-graphite flex items-center gap-1.5">
             <Loader2 className="w-3 h-3 animate-spin text-saffron" />

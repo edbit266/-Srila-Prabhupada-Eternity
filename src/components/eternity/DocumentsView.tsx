@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, Eye, FileText, Heart, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { Download, Eye, FileText, Heart, Maximize2, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
 import { blobGet, formatBytes } from '../../lib/eternityStore';
 import { favKey, isFavorited } from '../../lib/favorites';
@@ -24,6 +24,7 @@ export function DocumentsView({ highlightId, onNotify }: DocumentsViewProps) {
 
   const [previewDoc, setPreviewDoc] = useState<DocumentItem | null>(null);
   const [previewBlob, setPreviewBlob] = useState<Blob | null>(null);
+  const [pdfFullscreen, setPdfFullscreen] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [extractProgress, setExtractProgress] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -238,74 +239,92 @@ export function DocumentsView({ highlightId, onNotify }: DocumentsViewProps) {
         </div>
       )}
 
-      {/* Preview Modal */}
+      {/* Full-Screen Preview Modal */}
       {previewDoc && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-[100] bg-sheet flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
           role="dialog"
           aria-modal="true"
+          aria-label={previewDoc.title}
         >
-          <div className="w-full max-w-4xl max-h-[90dvh] rounded-xl bg-sheet border border-rule p-4 sm:p-6 shadow-2xl flex flex-col gap-4 overflow-hidden">
-            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 border-b border-rule pb-3">
-              <div className="min-w-0">
-                <p className="text-xs text-graphite font-mono-tabular truncate">
-                  {previewDoc.fileFormat} · {formatBytes(previewDoc.fileSizeBytes)} · {previewDoc.fileName}
-                </p>
-                <h2 className="font-display text-2xl sm:text-3xl font-semibold text-ink truncate">
-                  {previewDoc.title}
-                </h2>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {previewDoc.fileFormat === 'PDF' && (
-                  <button
-                    type="button"
-                    disabled={extracting}
-                    onClick={() => void handleExtractPdf(previewDoc)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-sand text-saffron hover:bg-rule rounded-lg disabled:opacity-60 cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    {extracting ? extractProgress || 'Извлечение…' : 'Извлечь текст'}
-                  </button>
-                )}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-rule px-4 py-3 bg-sheet shrink-0">
+            <div className="min-w-0">
+              <p className="text-[11px] text-graphite font-mono-tabular truncate">
+                {previewDoc.fileFormat} · {formatBytes(previewDoc.fileSizeBytes)} · {previewDoc.fileName}
+              </p>
+              <h2 className="font-display text-xl sm:text-2xl font-semibold text-ink truncate">
+                {previewDoc.title}
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+              {previewDoc.fileFormat === 'PDF' && previewBlob && (
                 <button
                   type="button"
-                  onClick={() => void handleDownload(previewDoc)}
+                  onClick={() => setPdfFullscreen(true)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-saffron-solid text-on-accent hover:bg-saffron-hover rounded-lg cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  Скачать
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  Как книгу
                 </button>
+              )}
+              {previewDoc.fileFormat === 'PDF' && (
                 <button
                   type="button"
-                  aria-label="Закрыть просмотр"
-                  onClick={() => setPreviewDoc(null)}
-                  className="w-9 h-9 rounded-lg inline-flex items-center justify-center text-graphite hover:bg-sand cursor-pointer"
+                  disabled={extracting}
+                  onClick={() => void handleExtractPdf(previewDoc)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-sand text-saffron hover:bg-rule rounded-lg disabled:opacity-60 cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {extracting ? extractProgress || 'Извлечение…' : 'Извлечь текст'}
                 </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto space-y-4">
-              {previewDoc.fileFormat === 'PDF' && previewBlob && (
-                <PdfCanvasViewer blob={previewBlob} fileName={previewDoc.fileName} />
               )}
-
-              {previewDoc.extractedText ? (
-                <div className="space-y-2">
-                  <p className="text-xs uppercase tracking-[0.12em] text-saffron font-medium">
-                    Текст документа (доступен в поиске)
-                  </p>
-                  <pre className="whitespace-pre-wrap text-sm leading-relaxed text-ink font-sans bg-paper border border-rule rounded-lg p-5">
-                    {previewDoc.extractedText}
-                  </pre>
-                </div>
-              ) : previewDoc.fileFormat !== 'PDF' ? (
-                <div className="py-10 text-center text-sm text-graphite space-y-3">
-                  <p>Предпросмотр текста для формата {previewDoc.fileFormat} недоступен — скачайте файл на устройство.</p>
-                </div>
-              ) : null}
+              <button
+                type="button"
+                onClick={() => void handleDownload(previewDoc)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-sand text-ink hover:bg-rule rounded-lg cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Скачать
+              </button>
+              <button
+                type="button"
+                aria-label="Закрыть просмотр"
+                onClick={() => {
+                  setPdfFullscreen(false);
+                  setPreviewDoc(null);
+                }}
+                className="w-9 h-9 rounded-lg inline-flex items-center justify-center bg-sand text-ink hover:bg-rule cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3 sm:p-6 space-y-4">
+            {previewDoc.fileFormat === 'PDF' && previewBlob && (
+              <PdfCanvasViewer
+                blob={previewBlob}
+                title={previewDoc.title}
+                fileName={previewDoc.fileName}
+                fullscreen={pdfFullscreen}
+                onFullscreenChange={setPdfFullscreen}
+              />
+            )}
+
+            {previewDoc.extractedText ? (
+              <div className="max-w-3xl mx-auto space-y-2">
+                <p className="text-xs uppercase tracking-[0.12em] text-saffron font-medium">
+                  Текст документа (доступен в поиске)
+                </p>
+                <pre className="whitespace-pre-wrap text-base leading-relaxed text-ink font-sans bg-paper border border-rule rounded-xl p-4 sm:p-6">
+                  {previewDoc.extractedText}
+                </pre>
+              </div>
+            ) : previewDoc.fileFormat !== 'PDF' ? (
+              <div className="py-14 text-center text-sm text-graphite space-y-3">
+                <p>Предпросмотр текста для формата {previewDoc.fileFormat} недоступен — скачайте файл на устройство.</p>
+              </div>
+            ) : null}
           </div>
         </div>
       )}
