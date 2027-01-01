@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Folder,
   Forward,
@@ -7,6 +7,7 @@ import {
   ListMusic,
   Mic,
   Music,
+  Palette,
   Pause,
   Play,
   Repeat,
@@ -31,6 +32,52 @@ interface FullscreenAudioPlayerProps {
 type PlayerTab = 'all' | 'user' | 'kirtan' | 'lectures';
 
 const RATES = [0.75, 1, 1.25, 1.5, 2];
+
+interface PlayerTheme {
+  id: string;
+  name: string;
+  bgGradient: string;
+  accentColor: string;
+  glowColor: string;
+}
+
+const PLAYER_THEMES: PlayerTheme[] = [
+  {
+    id: 'saffron',
+    name: 'Шафран и Золото',
+    bgGradient: 'from-[#2D160C] via-[#1D1008] to-[#120B06]',
+    accentColor: '#D97736',
+    glowColor: 'rgba(217, 119, 54, 0.25)',
+  },
+  {
+    id: 'lotus',
+    name: 'Ночной Лотос',
+    bgGradient: 'from-[#14122C] via-[#0F0D1E] to-[#0A0812]',
+    accentColor: '#9333EA',
+    glowColor: 'rgba(147, 51, 234, 0.25)',
+  },
+  {
+    id: 'ruby',
+    name: 'Храмовый Рубин',
+    bgGradient: 'from-[#310E14] via-[#1E080C] to-[#120507]',
+    accentColor: '#E11D48',
+    glowColor: 'rgba(225, 29, 72, 0.25)',
+  },
+  {
+    id: 'forest',
+    name: 'Вриндаванский Лес',
+    bgGradient: 'from-[#0A2218] via-[#071610] to-[#040C08]',
+    accentColor: '#059669',
+    glowColor: 'rgba(5, 150, 105, 0.25)',
+  },
+  {
+    id: 'twilight',
+    name: 'Мистический Сумрак',
+    bgGradient: 'from-[#1A1828] via-[#11101B] to-[#09080E]',
+    accentColor: '#3B82F6',
+    glowColor: 'rgba(59, 130, 246, 0.25)',
+  },
+];
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00';
@@ -65,6 +112,32 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
   const [query, setQuery] = useState('');
   const [isLooping, setIsLooping] = useState(false);
   const [isShuffled, setIsShuffled] = useState(false);
+
+  // Theme auto-cycling state
+  const [themeIdx, setThemeIdx] = useState(0);
+  const [autoCycleThemes, setAutoCycleThemes] = useState(true);
+  const autoCycleTimerRef = useRef<number | null>(null);
+
+  // Touch swipe handling inside fullscreen player (Swipe Left -> next track, Swipe Right -> prev track)
+  const touchStartXRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+
+  // Auto-cycle themes every 14 seconds if enabled
+  useEffect(() => {
+    if (!open || !autoCycleThemes) {
+      if (autoCycleTimerRef.current) window.clearInterval(autoCycleTimerRef.current);
+      return;
+    }
+    autoCycleTimerRef.current = window.setInterval(() => {
+      setThemeIdx((prev) => (prev + 1) % PLAYER_THEMES.length);
+    }, 14000);
+
+    return () => {
+      if (autoCycleTimerRef.current) window.clearInterval(autoCycleTimerRef.current);
+    };
+  }, [open, autoCycleThemes]);
+
+  const activeTheme = PLAYER_THEMES[themeIdx % PLAYER_THEMES.length];
 
   const tabFiltered = useMemo(() => {
     if (activeTab === 'user') return audioItems.filter((a) => a.section === 'user');
@@ -123,6 +196,36 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
     seekAudio(target);
   };
 
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) {
+      touchStartXRef.current = null;
+      touchStartYRef.current = null;
+      return;
+    }
+    touchStartXRef.current = e.touches[0].clientX;
+    touchStartYRef.current = e.touches[0].clientY;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartXRef.current === null || touchStartYRef.current === null) return;
+    const endX = e.changedTouches[0].clientX;
+    const endY = e.changedTouches[0].clientY;
+    const diffX = endX - touchStartXRef.current;
+    const diffY = endY - touchStartYRef.current;
+    touchStartXRef.current = null;
+    touchStartYRef.current = null;
+
+    if (Math.abs(diffX) > 65 && Math.abs(diffX) > Math.abs(diffY) * 1.3) {
+      if (diffX < 0) {
+        // Swipe left -> next track
+        playNextAudio();
+      } else {
+        // Swipe right -> prev track
+        playPrevAudio();
+      }
+    }
+  };
+
   if (!open) return null;
 
   return (
@@ -130,26 +233,31 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
       role="dialog"
       aria-modal="true"
       aria-label="Красочный аудиоплеер"
-      className="fixed inset-0 z-[140] bg-[#140F0D] text-[#F9F5EC] flex flex-col select-none overflow-hidden"
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      className={`fixed inset-0 z-[140] bg-gradient-to-br ${activeTheme.bgGradient} text-[#F9F5EC] flex flex-col select-none overflow-hidden transition-colors duration-700`}
     >
       {/* Calm Vedic Spiritual Background Tone Image with Soft Warm Overlay */}
-      <div className="absolute inset-0 pointer-events-none opacity-22 overflow-hidden">
+      <div className="absolute inset-0 pointer-events-none opacity-20 overflow-hidden">
         <img
           src="/assets/aistudio/bbc1ca8978e33f866d3399e2154fb944_2b271ac4.jpg"
           alt=""
           className="w-full h-full object-cover filter blur-[24px] scale-110"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#140F0D] via-[#140F0D]/80 to-black/60" />
+        <div className="absolute inset-0 bg-black/50" />
       </div>
 
       {/* Top Header Bar */}
       <header className="relative z-10 px-4 sm:px-8 pt-[max(1rem,env(safe-area-inset-top))] pb-4 border-b border-white/10 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-[#D97736] to-[#F3B664] flex items-center justify-center shadow-lg shadow-orange-900/40">
-            <Headphones className="w-5 h-5 text-[#1C1410]" />
+          <div
+            className="w-10 h-10 rounded-2xl flex items-center justify-center shadow-lg shadow-black/40 text-[#140F0D]"
+            style={{ backgroundColor: activeTheme.accentColor }}
+          >
+            <Headphones className="w-5 h-5" />
           </div>
           <div>
-            <p className="text-[10px] font-mono-tabular uppercase tracking-[0.2em] text-[#F3B664]">
+            <p className="text-[10px] font-mono-tabular uppercase tracking-[0.2em] text-white/70">
               Духовный медиацентр · ИСККОН
             </p>
             <h2 className="font-display text-xl sm:text-2xl font-semibold tracking-wide text-white">
@@ -158,14 +266,43 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Закрыть плеер"
-          className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 inline-flex items-center justify-center text-white/80 hover:text-white transition-colors cursor-pointer"
-        >
-          <X className="w-5 h-5" />
-        </button>
+        <div className="flex items-center gap-2">
+          {/* Theme switcher & Auto-cycle toggle */}
+          <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 backdrop-blur-sm text-xs">
+            <Palette className="w-3.5 h-3.5 text-white/80" />
+            <select
+              value={autoCycleThemes ? 'auto' : activeTheme.id}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === 'auto') {
+                  setAutoCycleThemes(true);
+                } else {
+                  setAutoCycleThemes(false);
+                  const idx = PLAYER_THEMES.findIndex((t) => t.id === val);
+                  if (idx >= 0) setThemeIdx(idx);
+                }
+              }}
+              aria-label="Тема плеера"
+              className="bg-transparent text-white cursor-pointer focus:outline-none"
+            >
+              <option value="auto" className="bg-[#1C1410] text-white">Автосмена тем</option>
+              {PLAYER_THEMES.map((t) => (
+                <option key={t.id} value={t.id} className="bg-[#1C1410] text-white">
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Закрыть плеер"
+            className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 inline-flex items-center justify-center text-white/80 hover:text-white transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
       </header>
 
       {/* Main Content: Split into Playlist Column + Active Player Card */}
@@ -190,10 +327,11 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
                     setActiveTab(t.id);
                     setSelectedFolder('all');
                   }}
+                  style={{
+                    backgroundColor: active ? activeTheme.accentColor : undefined,
+                  }}
                   className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                    active
-                      ? 'bg-[#D97736] text-white shadow-lg shadow-orange-900/30'
-                      : 'bg-white/5 text-white/80 hover:bg-white/10'
+                    active ? 'text-white shadow-lg shadow-black/30' : 'bg-white/5 text-white/80 hover:bg-white/10'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -211,7 +349,7 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Поиск по названию, автору или папке…"
-                className="w-full h-10 pl-9 pr-3 text-xs sm:text-sm bg-black/40 border border-white/10 rounded-xl text-white placeholder:text-white/40 focus:border-[#D97736]"
+                className="w-full h-10 pl-9 pr-3 text-xs sm:text-sm bg-black/40 border border-white/10 rounded-xl text-white placeholder:text-white/40 focus:border-white/30"
               />
             </div>
 
@@ -239,7 +377,7 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
           >
             {finalFiltered.length === 0 ? (
               <div className="p-12 text-center text-white/50 space-y-2">
-                <Music className="w-8 h-8 mx-auto opacity-50 text-[#D97736]" />
+                <Music className="w-8 h-8 mx-auto opacity-50" style={{ color: activeTheme.accentColor }} />
                 <p className="text-sm font-medium">В этом разделе пока нет записей</p>
                 <p className="text-xs">Загружайте MP3 в разделах «Моя музыка», «Киртан» или «Лекции».</p>
               </div>
@@ -253,15 +391,20 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
                   <div
                     key={item.id}
                     onClick={() => playable && handleRowPlay(item)}
+                    style={{
+                      borderLeftColor: active ? activeTheme.accentColor : undefined,
+                      backgroundColor: active ? activeTheme.accentColor + '30' : undefined,
+                    }}
                     className={`px-3.5 py-3 flex items-center gap-3 transition-colors ${
-                      active ? 'bg-[#D97736]/25 border-l-4 border-[#D97736]' : 'hover:bg-white/5'
+                      active ? 'border-l-4' : 'hover:bg-white/5'
                     } ${playable ? 'cursor-pointer' : 'opacity-60 cursor-default'}`}
                   >
                     <div
+                      style={{
+                        backgroundColor: active ? activeTheme.accentColor : undefined,
+                      }}
                       className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-                        active
-                          ? 'bg-[#D97736] text-white shadow-md'
-                          : 'bg-white/10 text-white/80'
+                        active ? 'text-white shadow-md' : 'bg-white/10 text-white/80'
                       }`}
                     >
                       {active && isPlaying ? (
@@ -272,7 +415,7 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      <p className={`text-xs sm:text-sm font-medium truncate ${active ? 'text-[#F3B664]' : 'text-white'}`}>
+                      <p className="text-xs sm:text-sm font-medium truncate" style={{ color: active ? '#F3B664' : '#FFFFFF' }}>
                         {item.title}
                       </p>
                       <p className="text-[11px] text-white/50 truncate flex items-center gap-1.5 font-mono-tabular">
@@ -309,13 +452,15 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
           </div>
         </div>
 
-        {/* Right / Bottom: Immersive Active Player Card with Rewind/Forward */}
+        {/* Right / Bottom: Immersive Active Player Card with Prev, Pause/Play, Next at bottom */}
         <div className="lg:col-span-5 flex flex-col justify-between bg-black/45 border border-white/15 rounded-3xl p-6 sm:p-8 shadow-2xl relative overflow-hidden backdrop-blur-md">
-          <div className="absolute -top-24 -right-24 w-72 h-72 bg-[#D97736]/20 rounded-full blur-3xl pointer-events-none" />
-          <div className="absolute -bottom-24 -left-24 w-72 h-72 bg-amber-600/15 rounded-full blur-3xl pointer-events-none" />
+          <div
+            className="absolute -top-24 -right-24 w-72 h-72 rounded-full blur-3xl pointer-events-none transition-colors duration-700"
+            style={{ backgroundColor: activeTheme.glowColor }}
+          />
 
           <div className="flex items-center justify-between gap-2 z-10">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 text-[11px] font-medium text-[#F3B664] backdrop-blur-sm">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 text-[11px] font-medium text-white/90 backdrop-blur-sm">
               <Folder className="w-3 h-3" />
               {currentAudio?.series || currentAudio?.sectionLabel || 'Сейчас играет'}
             </span>
@@ -327,10 +472,13 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
             )}
           </div>
 
-          {/* Center Art with subtle attached image backdrop */}
+          {/* Center Art with attached image backdrop */}
           <div className="my-auto py-4 flex flex-col items-center justify-center text-center z-10 space-y-4">
             <div className="relative">
-              <div className="w-32 h-32 sm:w-40 sm:h-40 rounded-full bg-gradient-to-tr from-[#D97736] via-amber-500 to-[#F3B664] p-1 shadow-2xl shadow-orange-900/40 flex items-center justify-center">
+              <div
+                className="w-32 h-32 sm:w-40 sm:h-40 rounded-full p-1 shadow-2xl shadow-black/50 flex items-center justify-center transition-colors duration-700"
+                style={{ background: `linear-gradient(to top right, ${activeTheme.accentColor}, #F3B664)` }}
+              >
                 <div className="w-full h-full rounded-full overflow-hidden relative flex items-center justify-center bg-[#1C1410]">
                   <img
                     src="/assets/aistudio/bbc1ca8978e33f866d3399e2154fb944_2b271ac4.jpg"
@@ -342,7 +490,7 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
                 </div>
               </div>
               {isPlaying && (
-                <div className="absolute -inset-3 rounded-full border border-[#F3B664]/40 animate-ping pointer-events-none opacity-75" />
+                <div className="absolute -inset-3 rounded-full border border-white/35 animate-ping pointer-events-none opacity-75" />
               )}
             </div>
 
@@ -356,7 +504,7 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
             </div>
           </div>
 
-          {/* Bottom Controls with Seek -10s / +10s */}
+          {/* Bottom Controls: Prominent Prev, Pause/Play, Next at bottom + Rewind/Forward */}
           <div className="space-y-4 z-10">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs font-mono-tabular text-white/60">
@@ -371,11 +519,12 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
                 value={audioDuration > 0 ? Math.min(audioTime, audioDuration) : 0}
                 onChange={(e) => seekAudio(Number(e.target.value))}
                 aria-label="Перемотка"
-                className="w-full accent-[#D97736] h-1.5 bg-white/20 rounded-lg cursor-pointer"
+                style={{ accentColor: activeTheme.accentColor }}
+                className="w-full h-1.5 bg-white/20 rounded-lg cursor-pointer"
               />
             </div>
 
-            {/* Playback Controls with Rewind & Forward */}
+            {/* Main Playback Bar with Prev, Pause/Play, Next highlighted in bottom row */}
             <div className="flex items-center justify-between gap-1 sm:gap-2 pt-1">
               <button
                 type="button"
@@ -392,49 +541,55 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
                 type="button"
                 onClick={() => handleSkipTime(-10)}
                 aria-label="Назад 10 секунд"
-                title="Назад 10 секунд"
-                className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer flex items-center gap-0.5 text-[10px] font-mono-tabular"
+                className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer flex items-center gap-0.5 text-[10px] font-mono-tabular"
               >
-                <Rewind className="w-4 h-4" />
-                <span className="hidden sm:inline">-10s</span>
+                <Rewind className="w-3.5 h-3.5" />
+                <span>-10s</span>
               </button>
 
+              {/* Previous Track Arrow */}
               <button
                 type="button"
                 onClick={playPrevAudio}
-                aria-label="Предыдущий"
-                className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                aria-label="Предыдущий трек"
+                title="Предыдущий трек (или свайп вправо)"
+                className="p-3 rounded-full bg-white/15 hover:bg-white/25 text-white shadow-md transition-all cursor-pointer flex items-center gap-1"
               >
-                <SkipBack className="w-4 h-4" />
+                <SkipBack className="w-5 h-5" />
+                <span className="text-xs font-medium hidden sm:inline">Пред.</span>
               </button>
 
+              {/* Pause / Play Button */}
               <button
                 type="button"
                 onClick={togglePlayPause}
                 aria-label={isPlaying ? 'Пауза' : 'Воспроизвести'}
-                className="w-14 h-14 rounded-full bg-gradient-to-tr from-[#D97736] to-[#F3B664] text-[#1C1410] hover:scale-105 inline-flex items-center justify-center shadow-xl shadow-orange-900/50 transition-all cursor-pointer"
+                style={{ background: `linear-gradient(to top right, ${activeTheme.accentColor}, #F3B664)` }}
+                className="w-16 h-16 rounded-full text-[#1C1410] hover:scale-105 inline-flex items-center justify-center shadow-xl shadow-black/50 transition-all cursor-pointer"
               >
-                {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 ml-0.5" />}
+                {isPlaying ? <Pause className="w-7 h-7" /> : <Play className="w-7 h-7 ml-0.5" />}
               </button>
 
+              {/* Next Track Arrow */}
               <button
                 type="button"
                 onClick={playNextAudio}
-                aria-label="Следующий"
-                className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                aria-label="Следующий трек"
+                title="Следующий трек (или свайп влево)"
+                className="p-3 rounded-full bg-white/15 hover:bg-white/25 text-white shadow-md transition-all cursor-pointer flex items-center gap-1"
               >
-                <SkipForward className="w-4 h-4" />
+                <span className="text-xs font-medium hidden sm:inline">След.</span>
+                <SkipForward className="w-5 h-5" />
               </button>
 
               <button
                 type="button"
                 onClick={() => handleSkipTime(10)}
                 aria-label="Вперед 10 секунд"
-                title="Вперед 10 секунд"
-                className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer flex items-center gap-0.5 text-[10px] font-mono-tabular"
+                className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer flex items-center gap-0.5 text-[10px] font-mono-tabular"
               >
-                <span className="hidden sm:inline">+10s</span>
-                <Forward className="w-4 h-4" />
+                <span>+10s</span>
+                <Forward className="w-3.5 h-3.5" />
               </button>
 
               <button

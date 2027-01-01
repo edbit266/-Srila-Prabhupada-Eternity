@@ -213,17 +213,21 @@ export function parseBookQuery(rawQuery: string): ParsedBookQuery {
   let singleVerseNum: number | null = null;
   let verseRef: ParsedBookQuery['verseRef'] = null;
 
-  // Explicit page query: "стр 15", "стр. 15", "страница 15", "с. 15", "page 15", "p. 15"
-  const pageMatch = /^(?:стр\.?|страниц[аые]?|с\.?|page|p\.?)\s*(\d{1,5})$/.exec(norm);
+  // Explicit page query: "стр15", "стр 15", "страница 15", "с. 15", "page 15"
+  const pageMatch = /^(?:стр\.?|страниц[аые]?|с\.?|page|p\.?)\s*(\d{1,5})$/.exec(norm) ||
+    /^(?:стр\.?|страниц[аые]?|с\.?|page|p\.?)(\d{1,5})$/.exec(norm);
   if (pageMatch) {
     pageNum = parseInt(pageMatch[1], 10);
   } else if (isPureNumber) {
     pageNum = parseInt(norm, 10);
   }
 
-  // Explicit chapter query: "глава 2", "гл 2", "2 глава", "вторая глава", "песнь 1", "раздел 3"
+  // Explicit chapter query: "глава 2", "глава2", "гл2", "2 глава", "вторая глава"
   const chMatch =
     /(?:глав[аыи]|гл\.?|песн[ьия]|раздел[аы]?|часть|ch(?:apter)?\.?)\s*(\d{1,3})(?=$|[^0-9])/.exec(
+      normWithNums
+    ) ||
+    /(?:глав[аыи]|гл\.?|песн[ьия]|раздел[аы]?|часть|ch(?:apter)?\.?)(\d{1,3})(?=$|[^0-9])/.exec(
       normWithNums
     ) ||
     /(?:^|[^0-9])(\d{1,3})\s*(?:глав[аыи]|гл\.?|песн[ьия]|раздел[аы]?|часть)(?=$|[^а-яa-z0-9])/.exec(
