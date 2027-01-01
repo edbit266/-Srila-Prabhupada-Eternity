@@ -237,14 +237,15 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
       onTouchEnd={handleTouchEnd}
       className={`fixed inset-0 z-[140] bg-gradient-to-br ${activeTheme.bgGradient} text-[#F9F5EC] flex flex-col select-none overflow-hidden transition-colors duration-700`}
     >
-      {/* Calm Vedic Spiritual Background Tone Image with Soft Warm Overlay */}
-      <div className="absolute inset-0 pointer-events-none opacity-20 overflow-hidden">
+      {/* Immersive Fullscreen Background Image with Dynamic Theme Tint Overlay */}
+      <div className="absolute inset-0 pointer-events-none overflow-hidden z-0">
         <img
           src="/assets/aistudio/bbc1ca8978e33f866d3399e2154fb944_2b271ac4.jpg"
           alt=""
-          className="w-full h-full object-cover filter blur-[24px] scale-110"
+          className="w-full h-full object-cover filter blur-[22px] scale-110 opacity-35 transition-all duration-1000"
         />
-        <div className="absolute inset-0 bg-black/50" />
+        <div className={`absolute inset-0 bg-gradient-to-br ${activeTheme.bgGradient} opacity-85 transition-colors duration-700`} />
+        <div className="absolute inset-0 bg-black/40" />
       </div>
 
       {/* Top Header Bar */}
