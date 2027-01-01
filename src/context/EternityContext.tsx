@@ -14,6 +14,7 @@ import type {
   EternityBackupBlobEntry,
   EternityBackupPayload,
   EternityBookVolume,
+  EternityVideoItem,
   GalleryImageItem,
   HistoryArticle,
   LakshmiTextItem,
@@ -99,19 +100,24 @@ interface EternityContextValue {
   lakshmiTexts: LakshmiTextItem[];
   documents: DocumentItem[];
   images: GalleryImageItem[];
+  videos: EternityVideoItem[];
   historyArticles: HistoryArticle[];
   searchHistory: SavedSearchEntry[];
   bookmarks: string[];
   readingProgress: Record<string, number>;
   readingPositions: Record<string, ReadingPosition>;
 
-  // Audio player state
+  // Audio player state & queue
   currentAudio: EternityAudioItem | null;
+  audioQueue: EternityAudioItem[];
+  audioQueueIdx: number;
   isPlaying: boolean;
   audioTime: number;
   audioDuration: number;
   playbackRate: number;
-  playAudioItem: (item: EternityAudioItem) => Promise<void>;
+  playAudioItem: (item: EternityAudioItem, queue?: EternityAudioItem[]) => Promise<void>;
+  playNextAudio: () => void;
+  playPrevAudio: () => void;
   togglePlayPause: () => void;
   seekAudio: (sec: number) => void;
   setPlaybackRate: (rate: number) => void;
@@ -142,6 +148,10 @@ interface EternityContextValue {
 
   addImageFile: (file: File, title: string, caption: string, category: GalleryImageItem['category']) => Promise<GalleryImageItem>;
   deleteImage: (imageId: string) => Promise<void>;
+
+  addVideoFile: (file: File, meta?: { title?: string; category?: string; description?: string }) => Promise<EternityVideoItem>;
+  addVideoUrl: (meta: { title: string; category?: string; description?: string; videoUrl: string; youtubeId?: string }) => Promise<EternityVideoItem>;
+  deleteVideo: (videoId: string) => Promise<void>;
 
   addHistoryArticle: (item: Omit<HistoryArticle, 'id' | 'isUserAdded' | 'addedAtMs'>) => Promise<void>;
   deleteHistoryArticle: (id: string) => Promise<void>;
@@ -174,6 +184,7 @@ const K_USER_AUDIO = 'et_user_audio';
 const K_USER_LAKSHMI = 'et_user_lakshmi';
 const K_DOCS = 'et_documents';
 const K_USER_IMAGES = 'et_user_images';
+const K_USER_VIDEOS = 'et_user_videos';
 const K_USER_HISTORY = 'et_user_history';
 const K_SEARCH_HISTORY = 'et_search_history';
 const K_BOOKMARKS = 'et_bookmarks';
@@ -181,11 +192,12 @@ const K_PROGRESS = 'et_progress';
 const K_POSITIONS = 'et_reading_positions';
 
 const SECTION_LABELS: Record<AudioSection, string> = {
-  music: 'Музыка и киртаны',
-  lectures: 'Лекции Шрилы Прабхупады',
-  lndas: 'Лакшми Нараяна Дас',
-  lakshmi: 'Лакшми-Нараяна',
-  user: 'Мои аудиофайлы',
+  music: 'Киртан',
+  kirtan: 'Киртан',
+  lectures: 'Лекции',
+  lndas: 'Лекции · Л.Н. Дас',
+  lakshmi: 'Мантры',
+  user: 'Моя музыка',
 };
 
 const IMG_CAT_LABELS: Record<GalleryImageItem['category'], string> = {
@@ -231,16 +243,22 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
   const [userLakshmiTexts, setUserLakshmiTexts] = useState<LakshmiTextItem[]>([]);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [userImages, setUserImages] = useState<GalleryImageItem[]>([]);
+  const [videos, setVideos] = useState<EternityVideoItem[]>([]);
   const [userHistory, setUserHistory] = useState<HistoryArticle[]>([]);
   const [searchHistory, setSearchHistory] = useState<SavedSearchEntry[]>([]);
   const [bookmarks, setBookmarks] = useState<string[]>([]);
   const [readingProgress, setReadingProgress] = useState<Record<string, number>>({});
   const [readingPositions, setReadingPositions] = useState<Record<string, ReadingPosition>>({});
 
-  // Audio playback state
+  // Audio playback state & playlist queue
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const currentBlobUrlRef = useRef<string | null>(null);
+  const audioQueueRef = useRef<EternityAudioItem[]>([]);
+  const audioQueueIdxRef = useRef<number>(-1);
+  const playAudioItemRef = useRef<((item: EternityAudioItem, queue?: EternityAudioItem[]) => Promise<void>) | null>(null);
   const [currentAudio, setCurrentAudio] = useState<EternityAudioItem | null>(null);
+  const [audioQueue, setAudioQueue] = useState<EternityAudioItem[]>([]);
+  const [audioQueueIdx, setAudioQueueIdx] = useState<number>(-1);
   const [isPlaying, setIsPlaying] = useState(false);
   const [audioTime, setAudioTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(0);
@@ -255,12 +273,13 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
   // Load offline state from IndexedDB
   useEffect(() => {
     const loadAll = async () => {
-      const [ub, ua, ul, docs, ui, uh, sh, bm, prog, pos] = await Promise.all([
+      const [ub, ua, ul, docs, ui, uv, uh, sh, bm, prog, pos] = await Promise.all([
         kvGet<EternityBookVolume[]>(K_USER_BOOKS),
         kvGet<EternityAudioItem[]>(K_USER_AUDIO),
         kvGet<LakshmiTextItem[]>(K_USER_LAKSHMI),
         kvGet<DocumentItem[]>(K_DOCS),
         kvGet<GalleryImageItem[]>(K_USER_IMAGES),
+        kvGet<EternityVideoItem[]>(K_USER_VIDEOS),
         kvGet<HistoryArticle[]>(K_USER_HISTORY),
         kvGet<SavedSearchEntry[]>(K_SEARCH_HISTORY),
         kvGet<string[]>(K_BOOKMARKS),
@@ -273,6 +292,7 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
       if (Array.isArray(ul)) setUserLakshmiTexts(ul);
       if (Array.isArray(docs)) setDocuments(docs);
       if (Array.isArray(ui)) setUserImages(ui);
+      if (Array.isArray(uv)) setVideos(uv);
       if (Array.isArray(uh)) setUserHistory(uh);
       if (Array.isArray(sh)) setSearchHistory(sh);
       if (Array.isArray(bm)) setBookmarks(bm);
@@ -293,7 +313,18 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
     const onDur = () => setAudioDuration(el.duration || 0);
     const onPlay = () => setIsPlaying(true);
     const onPause = () => setIsPlaying(false);
-    const onEnded = () => setIsPlaying(false);
+    const onEnded = () => {
+      const q = audioQueueRef.current;
+      const idx = audioQueueIdxRef.current;
+      if (q.length > 1 && idx >= 0 && idx + 1 < q.length) {
+        const nextItem = q[idx + 1];
+        if (playAudioItemRef.current) {
+          void playAudioItemRef.current(nextItem, q);
+          return;
+        }
+      }
+      setIsPlaying(false);
+    };
 
     el.addEventListener('timeupdate', onTime);
     el.addEventListener('loadedmetadata', onDur);
@@ -354,8 +385,8 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
     await signOut(auth);
   }, []);
 
-  // Audio controls
-  const playAudioItem = useCallback(async (item: EternityAudioItem) => {
+  // Audio controls with continuous column queue playback
+  const playAudioItem = useCallback(async (item: EternityAudioItem, queue?: EternityAudioItem[]) => {
     const el = audioRef.current;
     if (!el) return;
 
@@ -374,6 +405,27 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (!src) return;
+
+    if (queue && queue.length > 0) {
+      const playableQueue = queue.filter((q) => Boolean(q.hasLocalBlob || q.audioUrl));
+      const nextIdx = playableQueue.findIndex((q) => q.id === item.id);
+      audioQueueRef.current = playableQueue;
+      audioQueueIdxRef.current = nextIdx;
+      setAudioQueue(playableQueue);
+      setAudioQueueIdx(nextIdx);
+    } else {
+      const existingIdx = audioQueueRef.current.findIndex((q) => q.id === item.id);
+      if (existingIdx >= 0) {
+        audioQueueIdxRef.current = existingIdx;
+        setAudioQueueIdx(existingIdx);
+      } else {
+        audioQueueRef.current = [item];
+        audioQueueIdxRef.current = 0;
+        setAudioQueue([item]);
+        setAudioQueueIdx(0);
+      }
+    }
+
     setCurrentAudio(item);
     el.src = src;
     el.playbackRate = playbackRate;
@@ -384,6 +436,26 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
       setIsPlaying(false);
     }
   }, [playbackRate]);
+
+  useEffect(() => {
+    playAudioItemRef.current = playAudioItem;
+  }, [playAudioItem]);
+
+  const playNextAudio = useCallback(() => {
+    const q = audioQueueRef.current;
+    const idx = audioQueueIdxRef.current;
+    if (q.length <= 1 || idx < 0) return;
+    const nextIdx = (idx + 1) % q.length;
+    void playAudioItem(q[nextIdx], q);
+  }, [playAudioItem]);
+
+  const playPrevAudio = useCallback(() => {
+    const q = audioQueueRef.current;
+    const idx = audioQueueIdxRef.current;
+    if (q.length <= 1 || idx < 0) return;
+    const prevIdx = (idx - 1 + q.length) % q.length;
+    void playAudioItem(q[prevIdx], q);
+  }, [playAudioItem]);
 
   const togglePlayPause = useCallback(() => {
     const el = audioRef.current;
@@ -687,6 +759,73 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  // Videos (offline blobs or YouTube / direct video links)
+  const addVideoFile = useCallback(
+    async (
+      file: File,
+      meta?: { title?: string; category?: string; description?: string }
+    ): Promise<EternityVideoItem> => {
+      const id = `uvideo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await blobSet(`video:${id}`, file);
+      const item: EternityVideoItem = {
+        id,
+        title: meta?.title?.trim() || file.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' '),
+        category: meta?.category?.trim() || 'Мои видео',
+        description: meta?.description?.trim() || 'Видеофайл сохранён офлайн на устройстве.',
+        fileName: file.name,
+        fileSizeBytes: file.size,
+        mimeType: file.type || 'video/mp4',
+        hasLocalBlob: true,
+        addedAtMs: Date.now(),
+      };
+      setVideos((prev) => {
+        const next = [item, ...prev];
+        void kvSet(K_USER_VIDEOS, next);
+        return next;
+      });
+      return item;
+    },
+    []
+  );
+
+  const addVideoUrl = useCallback(
+    async (meta: {
+      title: string;
+      category?: string;
+      description?: string;
+      videoUrl: string;
+      youtubeId?: string;
+    }): Promise<EternityVideoItem> => {
+      const id = `uvideo-url-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const item: EternityVideoItem = {
+        id,
+        title: meta.title.trim() || 'Видео',
+        category: meta.category?.trim() || 'Видеоссылка',
+        description: meta.description?.trim() || 'Добавлено по ссылке в раздел «Видео».',
+        hasLocalBlob: false,
+        videoUrl: meta.videoUrl.trim(),
+        youtubeId: meta.youtubeId,
+        addedAtMs: Date.now(),
+      };
+      setVideos((prev) => {
+        const next = [item, ...prev];
+        void kvSet(K_USER_VIDEOS, next);
+        return next;
+      });
+      return item;
+    },
+    []
+  );
+
+  const deleteVideo = useCallback(async (videoId: string) => {
+    await blobDelete(`video:${videoId}`);
+    setVideos((prev) => {
+      const next = prev.filter((v) => v.id !== videoId);
+      void kvSet(K_USER_VIDEOS, next);
+      return next;
+    });
+  }, []);
+
   // History articles
   const addHistoryArticle = useCallback(
     async (item: Omit<HistoryArticle, 'id' | 'isUserAdded' | 'addedAtMs'>) => {
@@ -776,6 +915,7 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
       userLakshmiTexts,
       userDocumentsMeta: documents.map((d) => ({ ...d, hasLocalBlob: false })),
       userImagesMeta: userImages.map((im) => ({ ...im, hasLocalBlob: false })),
+      userVideosMeta: videos.map((v) => ({ ...v, hasLocalBlob: false })),
       userHistoryArticles: userHistory,
       searchHistory,
       bookmarks,
@@ -788,6 +928,7 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
     userLakshmiTexts,
     documents,
     userImages,
+    videos,
     userHistory,
     searchHistory,
     bookmarks,
@@ -887,6 +1028,21 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         });
       }
 
+      if (Array.isArray(payload.userVideosMeta)) {
+        setVideos((prev) => {
+          const incomingFiltered = payload.userVideosMeta!
+            .map((v) => {
+              const existing = prev.find((p) => p.id === v.id);
+              const localAvailable = hasBlob(`video:${v.id}`) || Boolean(existing?.hasLocalBlob);
+              return { ...v, hasLocalBlob: localAvailable };
+            })
+            .filter((v) => Boolean(v.hasLocalBlob || v.videoUrl || v.youtubeId));
+          const next = mergeById(prev, incomingFiltered);
+          void kvSet(K_USER_VIDEOS, next);
+          return next;
+        });
+      }
+
       if (Array.isArray(payload.userLakshmiTexts)) {
         setUserLakshmiTexts((prev) => {
           const next = mergeById(prev, payload.userLakshmiTexts);
@@ -949,7 +1105,7 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
       const zip = new JSZip();
 
       const allKeys = await blobKeys();
-      const relevantKeys = allKeys.filter((k) => /^(audio|doc|book|img):/.test(k));
+      const relevantKeys = allKeys.filter((k) => /^(audio|doc|book|img|video):/.test(k));
 
       const blobManifest: EternityBackupBlobEntry[] = [];
       let totalBytes = 0;
@@ -994,6 +1150,10 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         userImagesMeta: userImages.map((im) => ({
           ...im,
           hasLocalBlob: exportedKeySet.has(`img:${im.id}`),
+        })),
+        userVideosMeta: videos.map((v) => ({
+          ...v,
+          hasLocalBlob: exportedKeySet.has(`video:${v.id}`),
         })),
         userHistoryArticles: userHistory,
         searchHistory,
@@ -1163,17 +1323,22 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         lakshmiTexts,
         documents,
         images,
+        videos,
         historyArticles,
         searchHistory,
         bookmarks,
         readingProgress,
         readingPositions,
         currentAudio,
+        audioQueue,
+        audioQueueIdx,
         isPlaying,
         audioTime,
         audioDuration,
         playbackRate,
         playAudioItem,
+        playNextAudio,
+        playPrevAudio,
         togglePlayPause,
         seekAudio,
         setPlaybackRate,
@@ -1193,6 +1358,9 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         deleteDocument,
         addImageFile,
         deleteImage,
+        addVideoFile,
+        addVideoUrl,
+        deleteVideo,
         addHistoryArticle,
         deleteHistoryArticle,
         recordSearchQuery,

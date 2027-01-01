@@ -1,4 +1,4 @@
-export type FavoriteKind = 'book' | 'audio' | 'mantra' | 'doc' | 'img' | 'hist';
+export type FavoriteKind = 'book' | 'audio' | 'mantra' | 'doc' | 'img' | 'hist' | 'video';
 
 export function favKey(kind: FavoriteKind, id: string): string {
   return `${kind}:${id}`;

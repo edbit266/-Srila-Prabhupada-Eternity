@@ -1,6 +1,26 @@
-import { useRef, useState } from 'react';
-import { ExternalLink, Headphones, Heart, Music, Pause, Play, Plus, Trash2, Upload, X } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import {
+  ExternalLink,
+  FolderUp,
+  Headphones,
+  Heart,
+  Loader2,
+  Mic,
+  Music,
+  Pause,
+  Play,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
+import {
+  cleanTrackTitle,
+  extractFolderName,
+  isAudioFile,
+  sortFilesNaturally,
+} from '../../lib/autoSortFiles';
 import { favKey, isFavorited } from '../../lib/favorites';
 import type { AudioSection, EternityAudioItem } from '../../types/eternity';
 
@@ -9,15 +29,13 @@ interface AudioViewProps {
   onNotify: (msg: string) => void;
 }
 
-type AudioFilter = 'all' | 'music' | 'lectures' | 'lndas' | 'lakshmi' | 'user';
+type AudioTab = 'user' | 'kirtan' | 'lectures' | 'all';
 
-const FILTERS: { id: AudioFilter; label: string }[] = [
-  { id: 'all', label: 'Все записи' },
-  { id: 'music', label: 'Музыка и киртаны' },
-  { id: 'lectures', label: 'Лекции Прабхупады' },
-  { id: 'lndas', label: 'Лакшми Нараяна Дас' },
-  { id: 'lakshmi', label: 'Лакшми-Нараяна (мантры)' },
-  { id: 'user', label: 'Моя музыка / MP3' },
+const TABS: { id: AudioTab; label: string; targetSection: AudioSection; defaultSpeaker: string; defaultSeries: string }[] = [
+  { id: 'user', label: 'Моя музыка', targetSection: 'user', defaultSpeaker: 'Моя музыка', defaultSeries: 'Моя музыка' },
+  { id: 'kirtan', label: 'Киртан', targetSection: 'kirtan', defaultSpeaker: 'Киртан', defaultSeries: 'Киртаны и бхаджаны' },
+  { id: 'lectures', label: 'Лекции', targetSection: 'lectures', defaultSpeaker: 'Шрила Прабхупада', defaultSeries: 'Лекции' },
+  { id: 'all', label: 'Всё', targetSection: 'user', defaultSpeaker: 'Моя музыка', defaultSeries: 'Моя музыка' },
 ];
 
 export function AudioView({ highlightId, onNotify }: AudioViewProps) {
@@ -34,76 +52,141 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
     toggleBookmark,
   } = useEternity();
 
-  const [filter, setFilter] = useState<AudioFilter>('all');
+  const [activeTab, setActiveTab] = useState<AudioTab>('user');
+  const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [addMode, setAddMode] = useState<'file' | 'url'>('file');
+
+  // Form states
   const [title, setTitle] = useState('');
-  const [speaker, setSpeaker] = useState('Шрила Прабхупада');
-  const [series, setSeries] = useState('Лекции и киртаны');
-  const [section, setSection] = useState<AudioSection>('lectures');
+  const [speaker, setSpeaker] = useState('Моя музыка');
+  const [series, setSeries] = useState('Моя музыка');
+  const [section, setSection] = useState<AudioSection>('user');
   const [description, setDescription] = useState('');
   const [audioUrl, setAudioUrl] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
-  const [imgFailed, setImgFailed] = useState(false);
-  const fileRef = useRef<HTMLInputElement | null>(null);
 
-  const visibleItems = audioItems.filter((item) => {
-    if (filter === 'all') return true;
-    if (filter === 'user') return Boolean(item.isUserAdded);
-    return item.section === filter;
-  });
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const multiFilesInputRef = useRef<HTMLInputElement | null>(null);
+  const singleFileRef = useRef<HTMLInputElement | null>(null);
 
-  const playableCount = audioItems.filter((a) => a.hasLocalBlob || a.audioUrl).length;
-  const lnDasCount = audioItems.filter((a) => a.section === 'lndas').length;
+  const currentTabMeta = TABS.find((t) => t.id === activeTab) || TABS[0];
 
-  const openModalPreset = (mode: 'file' | 'url', targetSection: AudioSection, defaultSpeaker: string) => {
+  const tabCounts = useMemo(() => {
+    const userCount = audioItems.filter((a) => a.section === 'user').length;
+    const kirtanCount = audioItems.filter((a) => a.section === 'kirtan' || a.section === 'music').length;
+    const lecturesCount = audioItems.filter((a) => a.section === 'lectures' || a.section === 'lndas').length;
+    return {
+      user: userCount,
+      kirtan: kirtanCount,
+      lectures: lecturesCount,
+      all: audioItems.length,
+    };
+  }, [audioItems]);
+
+  const visibleItems = useMemo(() => {
+    if (activeTab === 'all') return audioItems;
+    if (activeTab === 'user') return audioItems.filter((a) => a.section === 'user');
+    if (activeTab === 'kirtan') return audioItems.filter((a) => a.section === 'kirtan' || a.section === 'music');
+    return audioItems.filter((a) => a.section === 'lectures' || a.section === 'lndas');
+  }, [audioItems, activeTab]);
+
+  // Group items cleanly by folder/series while preserving order inside each group
+  const groupedItems = useMemo(() => {
+    const map = new Map<string, EternityAudioItem[]>();
+    for (const item of visibleItems) {
+      const folder = item.series?.trim() || item.sectionLabel || 'Без папки';
+      const arr = map.get(folder) || [];
+      arr.push(item);
+      map.set(folder, arr);
+    }
+    return Array.from(map.entries()).map(([folder, items]) => ({ folder, items }));
+  }, [visibleItems]);
+
+  const playableVisible = useMemo(
+    () => visibleItems.filter((a) => Boolean(a.hasLocalBlob || a.audioUrl)),
+    [visibleItems]
+  );
+
+  // Batch import a whole folder or multiple audio files cleanly sorted into a vertical column
+  const handleBatchAudioUpload = async (fileList: FileList | null, targetTab: AudioTab) => {
+    if (!fileList || fileList.length === 0) return;
+    const targetMeta = TABS.find((t) => t.id === targetTab) || TABS[0];
+    const audioFiles = sortFilesNaturally(Array.from(fileList).filter(isAudioFile));
+
+    if (audioFiles.length === 0) {
+      onNotify('В выбранных файлах не найдено аудио (.mp3, .m4a, .wav, .ogg, .flac).');
+      return;
+    }
+
+    setImporting(true);
+    let addedCount = 0;
+    try {
+      // Upload in reverse so when context prepends newest first, the first track (01) stays on TOP!
+      const reversed = [...audioFiles].reverse();
+      for (let i = 0; i < reversed.length; i += 1) {
+        const file = reversed[i];
+        setImportProgress(`Загрузка ${i + 1} из ${reversed.length}: ${file.name}`);
+        const folderName = extractFolderName(file, targetMeta.defaultSeries);
+        await addUserAudioFile(file, {
+          title: cleanTrackTitle(file.name),
+          artistOrSpeaker: targetMeta.defaultSpeaker,
+          series: folderName,
+          section: targetMeta.targetSection,
+          description: `Папка «${folderName}» · сохранено офлайн.`,
+        });
+        addedCount += 1;
+      }
+      onNotify(
+        addedCount === 1
+          ? `Мелодия добавлена в раздел «${targetMeta.label}».`
+          : `Загружено мелодий в «${targetMeta.label}»: ${addedCount} (можно слушать подряд в столбец!).`
+      );
+    } catch {
+      onNotify('Ошибка при сохранении части аудиофайлов. Проверьте свободную память устройства.');
+    } finally {
+      setImporting(false);
+      setImportProgress('');
+      if (folderInputRef.current) folderInputRef.current.value = '';
+      if (multiFilesInputRef.current) multiFilesInputRef.current.value = '';
+    }
+  };
+
+  const openModalPreset = (mode: 'file' | 'url') => {
     setAddMode(mode);
-    setSection(targetSection);
-    setSpeaker(defaultSpeaker);
-    setSeries(targetSection === 'lndas' ? 'Семинары и лекции' : 'Лекции и киртаны');
+    setSection(currentTabMeta.targetSection);
+    setSpeaker(currentTabMeta.defaultSpeaker);
+    setSeries(currentTabMeta.defaultSeries);
     setModalOpen(true);
   };
 
-  const resetForm = () => {
-    setTitle('');
-    setSpeaker('Шрила Прабхупада');
-    setSeries('Лекции и киртаны');
-    setSection('lectures');
-    setDescription('');
-    setAudioUrl('');
-    setSelectedFile(null);
-    if (fileRef.current) fileRef.current.value = '';
-  };
-
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSaveModal = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
       if (addMode === 'file') {
         if (!selectedFile) {
           onNotify('Выберите MP3, WAV, M4A или OGG файл.');
-          setSaving(false);
           return;
         }
         await addUserAudioFile(selectedFile, {
-          title,
+          title: title.trim() || cleanTrackTitle(selectedFile.name),
           artistOrSpeaker: speaker,
           series,
           section,
           description,
         });
-        onNotify('Аудиофайл сохранён офлайн и готов к воспроизведению.');
+        onNotify('Аудиофайл сохранён офлайн.');
       } else {
         const trimmedUrl = audioUrl.trim();
         if (!trimmedUrl || !/^https?:\/\//i.test(trimmedUrl)) {
           onNotify('Укажите корректную прямую ссылку https://… на аудиофайл.');
-          setSaving(false);
           return;
         }
         if (!title.trim()) {
           onNotify('Введите название записи.');
-          setSaving(false);
           return;
         }
         await addUserAudioUrl({
@@ -114,276 +197,318 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
           description,
           audioUrl: trimmedUrl,
         });
-        onNotify('Аудиоссылка добавлена в библиотеку.');
+        onNotify('Аудиоссылка добавлена.');
       }
-      resetForm();
+      setTitle('');
+      setDescription('');
+      setAudioUrl('');
+      setSelectedFile(null);
+      if (singleFileRef.current) singleFileRef.current.value = '';
       setModalOpen(false);
     } finally {
       setSaving(false);
     }
   };
 
-  const handleRowPlay = (item: EternityAudioItem) => {
+  const handleRowPlay = (item: EternityAudioItem, queue: EternityAudioItem[]) => {
     if (currentAudio?.id === item.id) {
       togglePlayPause();
     } else {
-      void playAudioItem(item);
+      void playAudioItem(item, queue);
     }
   };
 
   return (
-    <div className="space-y-8">
-      {/* Editorial Header Split */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center border-b border-rule pb-8">
-        <div className="lg:col-span-7 space-y-4">
-          <p className="text-xs uppercase tracking-[0.18em] text-saffron font-medium">
-            Аудиоархив · Киртаны и лекции
-          </p>
-          <h1 className="font-display text-4xl sm:text-5xl font-semibold leading-[1.06] text-ink">
-            Музыка, лекции Шрилы Прабхупады и Лакшми Нараяна Даса
-          </h1>
-          <p className="text-base text-graphite leading-relaxed prose-measure">
-            Проверенные архивы Prabhupada Vani, Krishna.org, АудиоВеда, Vasudeva.ru, Veda.co.ua и Archive.org.
-            Собственные MP3-записи любых лекций сохраняются на устройстве и играют без интернета.
-          </p>
-          <div className="flex flex-wrap items-center gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={() => openModalPreset('file', filter === 'lndas' ? 'lndas' : 'lectures', filter === 'lndas' ? 'Лакшми Нараяна дас (Леонид Тугутов)' : 'Шрила Прабхупада')}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Upload className="w-4 h-4" />
-              Загрузить MP3
-            </button>
-            <button
-              type="button"
-              onClick={() => openModalPreset('file', 'lndas', 'Лакшми Нараяна дас (Леонид Тугутов)')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium bg-sand text-ink rounded-lg hover:bg-rule transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4 text-saffron" />
-              Добавить лекцию Л.Н. даса
-            </button>
-            <button
-              type="button"
-              onClick={() => openModalPreset('url', filter === 'lndas' ? 'lndas' : 'lectures', filter === 'lndas' ? 'Лакшми Нараяна дас (Леонид Тугутов)' : 'Шрила Прабхупада')}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-saffron hover:underline px-2 py-2 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Добавить по ссылке →
-            </button>
-          </div>
-          <p className="text-xs text-graphite font-mono-tabular pt-1">
-            {audioItems.length} записей и коллекций · {lnDasCount} циклов Лакшми Нараяна Даса · {playableCount} в плеере
-          </p>
-        </div>
+    <div className="space-y-6">
+      {/* Hidden Folder & Multi-File Pickers */}
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac,.opus"
+        onChange={(e) => void handleBatchAudioUpload(e.target.files, activeTab)}
+        className="hidden"
+        {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+      />
+      <input
+        ref={multiFilesInputRef}
+        type="file"
+        multiple
+        accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac,.opus"
+        onChange={(e) => void handleBatchAudioUpload(e.target.files, activeTab)}
+        className="hidden"
+      />
 
-        <div className="lg:col-span-5">
-          <div className="aspect-[4/3] w-full rounded-xl overflow-hidden bg-sand border border-rule">
-            {!imgFailed ? (
-              <img
-                src="/src/assets/images/audio_harmonium_tanpura_1798739826675.jpg"
-                alt="Традиционная фисгармония и караталы для исполнения киртанов"
-                referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <div className="w-full h-full flex flex-col items-center justify-center text-graphite gap-2">
-                <Headphones className="w-8 h-8 text-saffron" />
-                <span className="text-xs">Аудиоархив киртанов и лекций</span>
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* Filter Row */}
-      <nav aria-label="Фильтр аудиозаписей" className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 border-b border-rule">
-        {FILTERS.map((f) => {
-          const active = filter === f.id;
-          return (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setFilter(f.id)}
-              className={`px-3 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                active
-                  ? 'border-saffron text-saffron'
-                  : 'border-transparent text-graphite hover:text-ink'
-              }`}
-            >
-              {f.label}
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* Helpful contextual note when browsing Лакшми Нараяна Дас */}
-      {filter === 'lndas' && (
-        <div className="rounded-xl border border-rule bg-sand/60 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1 max-w-2xl">
-            <h2 className="font-display text-2xl font-semibold text-ink">
-              Лакшми Нараяна дас (Леонид Максимович Тугутов)
-            </h2>
-            <p className="text-xs text-graphite leading-relaxed">
-              Ученик Е.С. Ниранджаны Свами, лектор по ведической философии и культуре. Ниже собраны
-              14 основных циклов и проверенных архивов; вы также можете скачивать любые MP3 с этих сайтов
-              и загружать их сюда для прослушивания офлайн.
+      {/* Compact Header */}
+      <section className="rounded-2xl border border-rule bg-sheet p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div className="space-y-1">
+            <p className="text-[11px] uppercase tracking-[0.18em] text-saffron font-medium">
+              Аудиоплеер · Офлайн-хранилище
+            </p>
+            <h1 className="font-display text-3xl sm:text-4xl font-semibold leading-tight text-ink">
+              Моя музыка, Киртан и Лекции
+            </h1>
+            <p className="text-xs sm:text-sm text-graphite leading-relaxed max-w-2xl">
+              Каждый раздел хранится отдельно. Загружайте отдельные мелодии или целые папки — они выстраиваются
+              удобным списком в столбец и играют подряд друг за другом.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => openModalPreset('file', 'lndas', 'Лакшми Нараяна дас (Леонид Тугутов)')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Загрузить его MP3
-          </button>
+          <span className="text-xs font-mono-tabular text-graphite shrink-0">
+            Всего записей: <strong className="text-ink">{audioItems.length}</strong>
+          </span>
         </div>
-      )}
 
-      {/* Audio List */}
-      {visibleItems.length === 0 ? (
-        <div className="py-16 text-center space-y-3 border border-dashed border-rule rounded-xl bg-sheet/60">
-          <Music className="w-8 h-8 text-saffron mx-auto" />
-          <p className="font-display text-2xl text-ink">В этом разделе пока нет загруженных MP3</p>
-          <p className="text-sm text-graphite max-w-md mx-auto">
-            Загрузите лекции Шрилы Прабхупады, Лакшми Нараяна Даса или бхаджаны с устройства — они сохранятся локально и будут воспроизводиться даже без сети.
-          </p>
-          <button
-            type="button"
-            onClick={() => openModalPreset('file', 'user', 'Шрила Прабхупада')}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover transition-colors cursor-pointer"
-          >
-            <Upload className="w-4 h-4" />
-            Загрузить первый файл
-          </button>
-        </div>
-      ) : (
-        <div className="divide-y divide-rule border-t border-b border-rule bg-sheet rounded-xl overflow-hidden">
-          {visibleItems.map((item) => {
-            const isDirectPlayable = Boolean(item.hasLocalBlob || item.audioUrl);
-            const active = currentAudio?.id === item.id;
-            const highlighted = highlightId === item.id;
+        {/* Dedicated Separate Section Tabs */}
+        <nav aria-label="Разделы аудио" className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 pt-1">
+          {TABS.map((t) => {
+            const active = activeTab === t.id;
+            const Icon = t.id === 'user' ? Music : t.id === 'kirtan' ? Headphones : t.id === 'lectures' ? Mic : Headphones;
             return (
-              <article
-                key={item.id}
-                className={`p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center gap-4 transition-colors ${
-                  highlighted ? 'bg-sand/80' : active ? 'bg-paper' : 'hover:bg-paper/60'
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`inline-flex items-center justify-center sm:justify-start gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-saffron-solid text-on-accent border-transparent shadow-sm'
+                    : 'bg-paper text-ink border-rule hover:bg-sand'
                 }`}
               >
-                <div className="flex items-start gap-4 flex-1 min-w-0">
-                  {isDirectPlayable ? (
-                    <button
-                      type="button"
-                      onClick={() => handleRowPlay(item)}
-                      aria-label={active && isPlaying ? `Пауза: ${item.title}` : `Воспроизвести: ${item.title}`}
-                      className={`w-11 h-11 rounded-full inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-saffron-solid text-on-accent'
-                          : 'bg-sand text-saffron hover:bg-saffron-solid hover:text-on-accent'
-                      }`}
-                    >
-                      {active && isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-                    </button>
-                  ) : (
-                    <span className="w-11 h-11 rounded-full bg-sand text-graphite inline-flex items-center justify-center shrink-0">
-                      <Headphones className="w-4 h-4" />
-                    </span>
-                  )}
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{t.label}</span>
+                <span className={`font-mono-tabular text-[11px] ${active ? 'opacity-90' : 'text-graphite'}`}>
+                  {tabCounts[t.id]}
+                </span>
+              </button>
+            );
+          })}
+        </nav>
 
-                  <div className="min-w-0 space-y-1">
-                    <p className="text-xs text-graphite flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className="text-saffron font-medium">{item.sectionLabel}</span>
-                      <span>·</span>
-                      <span>{item.artistOrSpeaker}</span>
-                      <span>·</span>
-                      <span className="font-mono-tabular">{item.durationLabel}</span>
-                      {item.yearOrPlace && (
-                        <>
-                          <span>·</span>
-                          <span>{item.yearOrPlace}</span>
-                        </>
-                      )}
-                      {item.hasLocalBlob && (
-                        <>
-                          <span>·</span>
-                          <span className="text-teal font-medium">Офлайн MP3</span>
-                        </>
-                      )}
-                    </p>
-                    <h2 className="font-display text-2xl font-semibold text-ink leading-snug">
-                      {item.title}
+        {/* Action Bar for Uploading Folder / Multiple Files / Link */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-rule">
+          <button
+            type="button"
+            disabled={importing}
+            onClick={() => folderInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover disabled:opacity-60 cursor-pointer"
+          >
+            {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderUp className="w-3.5 h-3.5" />}
+            Загрузить папку в «{currentTabMeta.label}»
+          </button>
+
+          <button
+            type="button"
+            disabled={importing}
+            onClick={() => multiFilesInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-sand text-ink rounded-lg hover:bg-rule disabled:opacity-60 cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5 text-saffron" />
+            Выбрать файлы MP3
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openModalPreset('url')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-paper border border-rule text-ink rounded-lg hover:bg-sand cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 text-saffron" />
+            По ссылке
+          </button>
+
+          {playableVisible.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void playAudioItem(playableVisible[0], playableVisible)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-solid text-on-accent rounded-lg hover:opacity-90 cursor-pointer ml-auto"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Слушать всё подряд ({playableVisible.length})
+            </button>
+          )}
+        </div>
+
+        {importing && (
+          <div className="flex items-center gap-2 text-xs text-saffron font-medium pt-1">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <span className="truncate">{importProgress}</span>
+          </div>
+        )}
+      </section>
+
+      {/* Vertical Column Playlists (Grouped by Folder) */}
+      {visibleItems.length === 0 ? (
+        <div className="py-14 px-5 text-center space-y-3 border border-dashed border-rule rounded-2xl bg-sheet/70">
+          <Music className="w-9 h-9 text-saffron mx-auto" />
+          <p className="font-display text-2xl font-semibold text-ink">
+            Раздел «{currentTabMeta.label}» пока пуст
+          </p>
+          <p className="text-xs sm:text-sm text-graphite max-w-md mx-auto leading-relaxed">
+            Загрузите сюда отдельные MP3-файлы или целую папку с телефона или компьютера.
+            Они выстроятся удобным списком в столбец и будут играть друг за другом даже без интернета.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => folderInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover cursor-pointer"
+            >
+              <FolderUp className="w-4 h-4" />
+              Загрузить папку
+            </button>
+            <button
+              type="button"
+              onClick={() => multiFilesInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium bg-sand text-ink rounded-lg hover:bg-rule cursor-pointer"
+            >
+              <Upload className="w-4 h-4 text-saffron" />
+              Выбрать несколько MP3
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {groupedItems.map(({ folder, items }) => {
+            const folderPlayable = items.filter((a) => Boolean(a.hasLocalBlob || a.audioUrl));
+            return (
+              <section key={folder} className="rounded-2xl border border-rule bg-sheet overflow-hidden">
+                {/* Folder / Group Header */}
+                <div className="px-4 py-3 sm:px-5 bg-sand/55 border-b border-rule flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex items-center gap-2">
+                    <Music className="w-4 h-4 text-saffron shrink-0" />
+                    <h2 className="font-display text-xl sm:text-2xl font-semibold text-ink truncate">
+                      {folder}
                     </h2>
-                    <p className="text-sm text-graphite leading-relaxed prose-measure">
-                      {item.description}
-                    </p>
+                    <span className="text-[11px] font-mono-tabular text-graphite shrink-0">
+                      ({items.length})
+                    </span>
                   </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
-                  {isDirectPlayable && (
+                  {folderPlayable.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => handleRowPlay(item)}
-                      className="px-3.5 py-2 text-xs font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      onClick={() => void playAudioItem(folderPlayable[0], folderPlayable)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover cursor-pointer shrink-0"
                     >
-                      {active && isPlaying ? 'Пауза' : 'Слушать'}
-                    </button>
-                  )}
-
-                  {item.sourcePageUrl && (
-                    <a
-                      href={item.sourcePageUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-sand text-ink rounded-lg hover:bg-rule transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5 text-saffron" />
-                      {item.sourcePageLabel || 'Открыть архив MP3'}
-                    </a>
-                  )}
-
-                  <button
-                    type="button"
-                    aria-label={isFavorited(bookmarks, 'audio', item.id) ? 'Убрать из избранного' : 'В избранное'}
-                    onClick={() => {
-                      const liked = isFavorited(bookmarks, 'audio', item.id);
-                      void toggleBookmark(favKey('audio', item.id));
-                      onNotify(liked ? 'Убрано из избранного.' : 'Добавлено в «Избранное и Моя музыка».');
-                    }}
-                    className={`p-2 rounded-lg transition-colors cursor-pointer ${
-                      isFavorited(bookmarks, 'audio', item.id)
-                        ? 'text-maroon bg-sand'
-                        : 'text-graphite hover:text-maroon hover:bg-sand'
-                    }`}
-                  >
-                    <Heart
-                      className="w-4 h-4"
-                      fill={isFavorited(bookmarks, 'audio', item.id) ? 'currentColor' : 'none'}
-                    />
-                  </button>
-
-                  {item.isUserAdded && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void deleteUserAudio(item.id);
-                        onNotify('Аудиозапись удалена.');
-                      }}
-                      aria-label={`Удалить ${item.title}`}
-                      className="p-2 text-graphite hover:text-maroon hover:bg-sand rounded-lg transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
+                      <Play className="w-3 h-3" />
+                      Слушать папку
                     </button>
                   )}
                 </div>
-              </article>
+
+                {/* Vertical Column Track List */}
+                <div className="divide-y divide-rule">
+                  {items.map((item, idx) => {
+                    const isDirectPlayable = Boolean(item.hasLocalBlob || item.audioUrl);
+                    const active = currentAudio?.id === item.id;
+                    const highlighted = highlightId === item.id;
+                    const liked = isFavorited(bookmarks, 'audio', item.id);
+
+                    return (
+                      <article
+                        key={item.id}
+                        className={`px-3.5 py-3 sm:px-5 sm:py-3.5 flex items-center gap-3 transition-colors ${
+                          highlighted ? 'bg-sand/85' : active ? 'bg-saffron/8' : 'hover:bg-paper/60'
+                        }`}
+                      >
+                        {/* Track number / Play button */}
+                        {isDirectPlayable ? (
+                          <button
+                            type="button"
+                            onClick={() => handleRowPlay(item, items)}
+                            aria-label={active && isPlaying ? `Пауза: ${item.title}` : `Воспроизвести: ${item.title}`}
+                            className={`w-10 h-10 rounded-full inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-saffron-solid text-on-accent'
+                                : 'bg-sand text-saffron hover:bg-saffron-solid hover:text-on-accent'
+                            }`}
+                          >
+                            {active && isPlaying ? (
+                              <Pause className="w-4 h-4" />
+                            ) : (
+                              <Play className="w-4 h-4 ml-0.5" />
+                            )}
+                          </button>
+                        ) : (
+                          <span className="w-10 h-10 rounded-full bg-sand text-graphite inline-flex items-center justify-center shrink-0 text-xs font-mono-tabular">
+                            {idx + 1}
+                          </span>
+                        )}
+
+                        {/* Track Info */}
+                        <button
+                          type="button"
+                          onClick={() => isDirectPlayable && handleRowPlay(item, items)}
+                          className={`min-w-0 flex-1 text-left ${isDirectPlayable ? 'cursor-pointer' : 'cursor-default'}`}
+                        >
+                          <h3 className={`text-sm sm:text-base font-semibold truncate ${active ? 'text-saffron' : 'text-ink'}`}>
+                            {item.title}
+                          </h3>
+                          <p className="text-[11px] text-graphite truncate flex items-center gap-1.5">
+                            <span>{idx + 1}.</span>
+                            <span>{item.artistOrSpeaker}</span>
+                            <span>·</span>
+                            <span className="font-mono-tabular">{item.durationLabel}</span>
+                            {item.hasLocalBlob && (
+                              <span className="text-teal font-medium">· Офлайн</span>
+                            )}
+                          </p>
+                        </button>
+
+                        {/* Row Actions: Archive link, Favorite Heart, Delete */}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {item.sourcePageUrl && (
+                            <a
+                              href={item.sourcePageUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label="Открыть источник MP3"
+                              className="p-2 rounded-lg text-graphite hover:text-saffron hover:bg-sand"
+                            >
+                              <ExternalLink className="w-4 h-4" />
+                            </a>
+                          )}
+
+                          <button
+                            type="button"
+                            aria-label={liked ? 'Убрать из избранного' : 'Добавить в избранное'}
+                            onClick={() => {
+                              void toggleBookmark(favKey('audio', item.id));
+                              onNotify(liked ? 'Убрано из избранного.' : 'Добавлено в «Избранное → Музыка».');
+                            }}
+                            className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                              liked
+                                ? 'text-maroon bg-sand'
+                                : 'text-graphite hover:text-maroon hover:bg-sand'
+                            }`}
+                          >
+                            <Heart className="w-4 h-4" fill={liked ? 'currentColor' : 'none'} />
+                          </button>
+
+                          {item.isUserAdded && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void deleteUserAudio(item.id);
+                                onNotify('Аудиозапись удалена.');
+                              }}
+                              aria-label={`Удалить ${item.title}`}
+                              className="p-2 text-graphite hover:text-maroon hover:bg-sand rounded-lg transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
             );
           })}
         </div>
       )}
 
-      {/* Upload / Add Audio Modal */}
+      {/* Modal: Add Single Audio File or Link */}
       {modalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
@@ -391,12 +516,12 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
           aria-modal="true"
           aria-label="Добавить аудиозапись"
         >
-          <div className="w-full max-w-lg rounded-xl bg-sheet border border-rule p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
+          <div className="w-full max-w-lg rounded-2xl bg-sheet border border-rule p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="font-display text-3xl font-semibold text-ink">Добавить аудио</h2>
-                <p className="text-xs text-graphite mt-1">
-                  Загрузите MP3 с устройства (включая лекции Лакшми Нараяна Даса и Шрилы Прабхупады) или добавьте прямую ссылку.
+                <h2 className="font-display text-2xl sm:text-3xl font-semibold text-ink">Добавить аудио</h2>
+                <p className="text-xs text-graphite mt-0.5">
+                  Сохранится офлайн в выбранный раздел.
                 </p>
               </div>
               <button
@@ -409,20 +534,20 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
               </button>
             </div>
 
-            <div className="flex border-b border-rule">
+            <div className="flex border-b border-rule text-xs sm:text-sm font-medium">
               <button
                 type="button"
                 onClick={() => setAddMode('file')}
-                className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-4 py-2 border-b-2 cursor-pointer ${
                   addMode === 'file' ? 'border-saffron text-saffron' : 'border-transparent text-graphite'
                 }`}
               >
-                Файл MP3 / WAV (офлайн)
+                Файл MP3 (офлайн)
               </button>
               <button
                 type="button"
                 onClick={() => setAddMode('url')}
-                className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-4 py-2 border-b-2 cursor-pointer ${
                   addMode === 'url' ? 'border-saffron text-saffron' : 'border-transparent text-graphite'
                 }`}
               >
@@ -430,121 +555,79 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleSave(e)} className="space-y-4">
+            <form onSubmit={(e) => void handleSaveModal(e)} className="space-y-3.5">
               {addMode === 'file' ? (
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-ink">Аудиофайл (.mp3, .wav, .m4a, .ogg)</label>
-                  <input
-                    ref={fileRef}
-                    type="file"
-                    accept="audio/*,.mp3,.wav,.m4a,.ogg"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0] || null;
-                      setSelectedFile(f);
-                      if (f && !title.trim()) setTitle(f.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' '));
-                    }}
-                    className="block w-full text-sm text-graphite file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-medium file:bg-sand file:text-saffron hover:file:bg-rule cursor-pointer"
-                  />
-                </div>
+                <input
+                  ref={singleFileRef}
+                  type="file"
+                  accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    setSelectedFile(f);
+                    if (f && !title.trim()) setTitle(cleanTrackTitle(f.name));
+                  }}
+                  className="block w-full text-sm text-graphite file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-medium file:bg-sand file:text-saffron"
+                />
               ) : (
-                <div className="space-y-1.5">
-                  <label htmlFor="audio-url-input" className="text-xs font-medium text-ink">
-                    Прямая ссылка на MP3 (https://…)
-                  </label>
-                  <input
-                    id="audio-url-input"
-                    type="url"
-                    required
-                    value={audioUrl}
-                    onChange={(e) => setAudioUrl(e.target.value)}
-                    placeholder="https://example.org/lecture.mp3"
-                    className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
-                  />
-                </div>
+                <input
+                  type="url"
+                  required
+                  value={audioUrl}
+                  onChange={(e) => setAudioUrl(e.target.value)}
+                  placeholder="https://example.org/song.mp3"
+                  className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
+                />
               )}
 
-              <div className="space-y-1.5">
-                <label htmlFor="audio-title-input" className="text-xs font-medium text-ink">
-                  Название записи
-                </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Название мелодии или лекции"
+                className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <select
+                  value={section}
+                  onChange={(e) => setSection(e.target.value as AudioSection)}
+                  className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
+                >
+                  <option value="user">Моя музыка</option>
+                  <option value="kirtan">Киртан</option>
+                  <option value="lectures">Лекции</option>
+                </select>
                 <input
-                  id="audio-title-input"
                   type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Например: Культура, неподвластная времени, лекция 1"
+                  value={series}
+                  onChange={(e) => setSeries(e.target.value)}
+                  placeholder="Папка / альбом"
                   className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label htmlFor="audio-section-select" className="text-xs font-medium text-ink">
-                    Раздел
-                  </label>
-                  <select
-                    id="audio-section-select"
-                    value={section}
-                    onChange={(e) => {
-                      const next = e.target.value as AudioSection;
-                      setSection(next);
-                      if (next === 'lndas' && speaker === 'Шрила Прабхупада') {
-                        setSpeaker('Лакшми Нараяна дас (Леонид Тугутов)');
-                      } else if (next === 'lectures' && speaker.startsWith('Лакшми Нараяна')) {
-                        setSpeaker('Шрила Прабхупада');
-                      }
-                    }}
-                    className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
-                  >
-                    <option value="music">Музыка и киртаны</option>
-                    <option value="lectures">Лекции Шрилы Прабхупады</option>
-                    <option value="lndas">Лакшми Нараяна Дас</option>
-                    <option value="lakshmi">Лакшми-Нараяна (мантры)</option>
-                    <option value="user">Мои аудиофайлы</option>
-                  </select>
-                </div>
-                <div className="space-y-1.5">
-                  <label htmlFor="audio-speaker-input" className="text-xs font-medium text-ink">
-                    Исполнитель / лектор
-                  </label>
-                  <input
-                    id="audio-speaker-input"
-                    type="text"
-                    value={speaker}
-                    onChange={(e) => setSpeaker(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
-                  />
-                </div>
-              </div>
+              <input
+                type="text"
+                value={speaker}
+                onChange={(e) => setSpeaker(e.target.value)}
+                placeholder="Исполнитель или лектор"
+                className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
+              />
 
-              <div className="space-y-1.5">
-                <label htmlFor="audio-desc-input" className="text-xs font-medium text-ink">
-                  Заметка или описание
-                </label>
-                <textarea
-                  id="audio-desc-input"
-                  rows={2}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Место, дата, ключевая тема или мантра..."
-                  className="w-full px-3.5 py-2 text-sm bg-paper border border-rule rounded-lg text-ink resize-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2.5 text-sm font-medium text-graphite hover:bg-sand rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-sm text-graphite hover:bg-sand rounded-lg cursor-pointer"
                 >
                   Отмена
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2.5 text-sm font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover transition-colors disabled:opacity-60 cursor-pointer"
+                  className="px-5 py-2 text-sm font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover disabled:opacity-60 cursor-pointer"
                 >
-                  {saving ? 'Сохранение…' : 'Сохранить запись'}
+                  {saving ? 'Сохранение…' : 'Сохранить'}
                 </button>
               </div>
             </form>

@@ -42,7 +42,7 @@ export interface ReadingPosition {
   pageIdx: number;
 }
 
-export type AudioSection = 'music' | 'lectures' | 'lndas' | 'lakshmi' | 'user';
+export type AudioSection = 'music' | 'kirtan' | 'lectures' | 'lndas' | 'lakshmi' | 'user';
 
 export interface EternityAudioItem {
   id: string;
@@ -113,6 +113,20 @@ export interface DocumentItem {
   addedAtMs: number;
 }
 
+export interface EternityVideoItem {
+  id: string;
+  title: string;
+  category: string;
+  description: string;
+  fileName?: string;
+  fileSizeBytes?: number;
+  mimeType?: string;
+  hasLocalBlob: boolean;
+  videoUrl?: string;
+  youtubeId?: string;
+  addedAtMs: number;
+}
+
 export interface GalleryImageItem {
   id: string;
   title: string;
@@ -175,6 +189,7 @@ export interface EternityBackupPayload {
   userLakshmiTexts: LakshmiTextItem[];
   userDocumentsMeta: DocumentItem[];
   userImagesMeta: GalleryImageItem[];
+  userVideosMeta?: EternityVideoItem[];
   userHistoryArticles: HistoryArticle[];
   searchHistory: SavedSearchEntry[];
   bookmarks: string[];

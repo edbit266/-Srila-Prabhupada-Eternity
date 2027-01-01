@@ -1,4 +1,4 @@
-import { Pause, Play, X } from 'lucide-react';
+import { Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
 
 function formatTime(sec: number): string {
@@ -14,10 +14,14 @@ const RATES = [0.75, 1, 1.25, 1.5, 2];
 export function AudioPlayerBar() {
   const {
     currentAudio,
+    audioQueue,
+    audioQueueIdx,
     isPlaying,
     audioTime,
     audioDuration,
     playbackRate,
+    playPrevAudio,
+    playNextAudio,
     togglePlayPause,
     seekAudio,
     setPlaybackRate,
@@ -26,14 +30,27 @@ export function AudioPlayerBar() {
 
   if (!currentAudio) return null;
 
+  const hasQueue = audioQueue.length > 1;
+
   return (
     <div
       role="region"
       aria-label="Аудиоплеер"
       className="fixed bottom-[calc(env(safe-area-inset-bottom)+106px)] sm:bottom-[104px] left-0 right-0 z-30 px-2 sm:px-6 pointer-events-none"
     >
-      <div className="max-w-4xl mx-auto pointer-events-auto rounded-xl bg-player text-on-accent border border-player-border shadow-2xl px-3 py-2.5 sm:px-4 sm:py-3 flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3">
-        <div className="flex items-center gap-3 min-w-0 flex-1">
+      <div className="max-w-4xl mx-auto pointer-events-auto rounded-xl bg-player text-on-accent border border-player-border shadow-2xl px-3 py-2.5 sm:px-4 sm:py-3 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+          {hasQueue && (
+            <button
+              type="button"
+              onClick={playPrevAudio}
+              aria-label="Предыдущий трек"
+              className="w-8 h-8 rounded-full bg-player-border/80 hover:bg-player-border text-on-accent inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <SkipBack className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={togglePlayPause}
@@ -43,8 +60,26 @@ export function AudioPlayerBar() {
             {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
           </button>
 
+          {hasQueue && (
+            <button
+              type="button"
+              onClick={playNextAudio}
+              aria-label="Следующий трек"
+              className="w-8 h-8 rounded-full bg-player-border/80 hover:bg-player-border text-on-accent inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium truncate text-on-accent">{currentAudio.title}</p>
+            <div className="flex items-center gap-2">
+              <p className="text-sm font-medium truncate text-on-accent flex-1">{currentAudio.title}</p>
+              {hasQueue && audioQueueIdx >= 0 && (
+                <span className="text-[10px] font-mono-tabular text-player-muted shrink-0">
+                  {audioQueueIdx + 1}/{audioQueue.length}
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-2 mt-1">
               <span className="text-[11px] font-mono-tabular text-player-muted shrink-0">
                 {formatTime(audioTime)}

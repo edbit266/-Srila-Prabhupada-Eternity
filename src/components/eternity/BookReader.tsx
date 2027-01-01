@@ -163,9 +163,29 @@ export function BookReader({
   const [flipDir, setFlipDir] = useState<'none' | 'next' | 'prev'>('none');
   const [flipKey, setFlipKey] = useState(0);
 
-  // Touch swipe tracking
+  // Touch swipe & two-finger pinch-to-zoom tracking
   const touchStartXRef = useRef<number | null>(null);
   const sheetRef = useRef<HTMLElement | null>(null);
+  const fsTextScrollRef = useRef<HTMLDivElement | null>(null);
+  const fontSizeRef = useRef<number>(18);
+  fontSizeRef.current = fontSize;
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartSizeRef = useRef<number>(18);
+  const pinchCooldownRef = useRef<number>(0);
+  const [fontZoomBadge, setFontZoomBadge] = useState<number | null>(null);
+  const fontZoomTimerRef = useRef<number | null>(null);
+
+  const showFontBadge = useCallback((size: number) => {
+    setFontZoomBadge(size);
+    if (fontZoomTimerRef.current) window.clearTimeout(fontZoomTimerRef.current);
+    fontZoomTimerRef.current = window.setTimeout(() => setFontZoomBadge(null), 900);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (fontZoomTimerRef.current) window.clearTimeout(fontZoomTimerRef.current);
+    };
+  }, []);
 
   // Reset position when switching books
   useEffect(() => {
@@ -351,11 +371,75 @@ export function BookReader({
     return () => window.removeEventListener('keydown', onKey);
   }, [flipPage]);
 
+  // Two-finger pinch-to-zoom font scaling for text books (inline & fullscreen)
+  useEffect(() => {
+    if (isRawPdfView && pdfBlob && !textFullscreen) return;
+    const targets = [sheetRef.current, fsTextScrollRef.current].filter(Boolean) as HTMLElement[];
+    if (targets.length === 0) return;
+
+    const getDist = (t1: Touch, t2: Touch) =>
+      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        pinchStartDistRef.current = getDist(e.touches[0], e.touches[1]);
+        pinchStartSizeRef.current = fontSizeRef.current;
+        touchStartXRef.current = null;
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStartDistRef.current && pinchStartDistRef.current > 10) {
+        e.preventDefault();
+        const ratio = getDist(e.touches[0], e.touches[1]) / pinchStartDistRef.current;
+        const nextSize = Math.max(12, Math.min(42, Math.round(pinchStartSizeRef.current * ratio)));
+        if (nextSize !== fontSizeRef.current) {
+          setFontSize(nextSize);
+        }
+        showFontBadge(nextSize);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (pinchStartDistRef.current !== null && e.touches.length < 2) {
+        pinchStartDistRef.current = null;
+        pinchCooldownRef.current = Date.now() + 280;
+      }
+    };
+
+    for (const el of targets) {
+      el.addEventListener('touchstart', onTouchStart, { passive: true });
+      el.addEventListener('touchmove', onTouchMove, { passive: false });
+      el.addEventListener('touchend', onTouchEnd, { passive: true });
+      el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    }
+    return () => {
+      for (const el of targets) {
+        el.removeEventListener('touchstart', onTouchStart);
+        el.removeEventListener('touchmove', onTouchMove);
+        el.removeEventListener('touchend', onTouchEnd);
+        el.removeEventListener('touchcancel', onTouchEnd);
+      }
+    };
+  }, [isRawPdfView, pdfBlob, textFullscreen, showFontBadge]);
+
   const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1 || pinchStartDistRef.current !== null || Date.now() < pinchCooldownRef.current) {
+      touchStartXRef.current = null;
+      return;
+    }
     touchStartXRef.current = e.touches[0]?.clientX ?? null;
   };
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartXRef.current === null || viewMode !== 'pages') return;
+    if (
+      touchStartXRef.current === null ||
+      viewMode !== 'pages' ||
+      pinchStartDistRef.current !== null ||
+      Date.now() < pinchCooldownRef.current
+    ) {
+      touchStartXRef.current = null;
+      return;
+    }
     const endX = e.changedTouches[0]?.clientX ?? touchStartXRef.current;
     const diff = endX - touchStartXRef.current;
     touchStartXRef.current = null;
@@ -488,7 +572,7 @@ export function BookReader({
           <div className="inline-flex items-center rounded-lg bg-sand overflow-hidden">
             <button
               type="button"
-              onClick={() => setFontSize((s) => Math.max(14, s - 2))}
+              onClick={() => setFontSize((s) => Math.max(12, s - 2))}
               aria-label="Уменьшить шрифт"
               className="px-2.5 py-2 text-xs font-mono-tabular hover:bg-rule cursor-pointer"
             >
@@ -496,7 +580,7 @@ export function BookReader({
             </button>
             <button
               type="button"
-              onClick={() => setFontSize((s) => Math.min(28, s + 2))}
+              onClick={() => setFontSize((s) => Math.min(42, s + 2))}
               aria-label="Увеличить шрифт"
               className="px-2.5 py-2 text-xs font-mono-tabular hover:bg-rule cursor-pointer"
             >
@@ -993,7 +1077,7 @@ export function BookReader({
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setFontSize((s) => Math.max(14, s - 2))}
+                  onClick={() => setFontSize((s) => Math.max(12, s - 2))}
                   aria-label="Уменьшить шрифт"
                   className="px-2 h-8 rounded-full bg-sand text-ink text-xs font-mono-tabular cursor-pointer"
                 >
@@ -1001,7 +1085,7 @@ export function BookReader({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setFontSize((s) => Math.min(28, s + 2))}
+                  onClick={() => setFontSize((s) => Math.min(42, s + 2))}
                   aria-label="Увеличить шрифт"
                   className="px-2 h-8 rounded-full bg-sand text-ink text-xs font-mono-tabular cursor-pointer"
                 >
@@ -1021,12 +1105,14 @@ export function BookReader({
             </div>
           </div>
 
-          {/* Full-Screen Scrollable Book Page */}
+          {/* Full-Screen Scrollable Book Page (supports two-finger pinch-to-zoom!) */}
           <div
+            ref={fsTextScrollRef}
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
             onClick={(e) => {
               if ((e.target as HTMLElement).closest('button, input, a')) return;
+              if (Date.now() < pinchCooldownRef.current) return;
               const rect = e.currentTarget.getBoundingClientRect();
               const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
               if (ratio < 0.22) flipPage(-1);
@@ -1109,6 +1195,12 @@ export function BookReader({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {fontZoomBadge !== null && (
+        <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[130] px-4 py-2 rounded-full bg-black/80 text-white text-sm font-mono-tabular font-semibold backdrop-blur-md pointer-events-none shadow-lg">
+          Шрифт {fontZoomBadge} px
         </div>
       )}
     </div>

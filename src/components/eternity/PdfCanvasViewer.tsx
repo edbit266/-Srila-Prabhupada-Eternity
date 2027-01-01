@@ -24,11 +24,17 @@ export function PdfCanvasViewer({
 }: PdfCanvasViewerProps) {
   const inlineContainerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const renderTaskRef = useRef<RenderTask | null>(null);
   const touchStartXRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const lastTapRef = useRef<number>(0);
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartZoomRef = useRef<number>(1);
+  const pinchPendingZoomRef = useRef<number | null>(null);
+  const pinchCooldownRef = useRef<number>(0);
+  const zoomRef = useRef<number>(1);
   const onPageChangeRef = useRef(onPageChange);
   onPageChangeRef.current = onPageChange;
 
@@ -60,11 +66,26 @@ export function PdfCanvasViewer({
   const [flipDir, setFlipDir] = useState<'none' | 'next' | 'prev'>('none');
   const [flipKey, setFlipKey] = useState(0);
   const [zoom, setZoom] = useState(1);
+  zoomRef.current = zoom;
+  const [pinchBadge, setPinchBadge] = useState<number | null>(null);
+  const pinchBadgeTimerRef = useRef<number | null>(null);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const [loadingDoc, setLoadingDoc] = useState(false);
   const [renderingPage, setRenderingPage] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const showPinchBadge = useCallback((val: number) => {
+    setPinchBadge(Math.round(val * 100));
+    if (pinchBadgeTimerRef.current) window.clearTimeout(pinchBadgeTimerRef.current);
+    pinchBadgeTimerRef.current = window.setTimeout(() => setPinchBadge(null), 900);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pinchBadgeTimerRef.current) window.clearTimeout(pinchBadgeTimerRef.current);
+    };
+  }, []);
 
   // Show controls whenever entering fullscreen
   useEffect(() => {
@@ -259,14 +280,99 @@ export function PdfCanvasViewer({
     return () => window.removeEventListener('keydown', onKey);
   }, [isFullscreen, pageNum, goToPage, setFullscreen]);
 
+  // Smooth two-finger pinch-to-zoom (works both inline and fullscreen on Android/iOS!)
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || !pdfDoc) return;
+
+    const getDistance = (t1: Touch, t2: Touch) =>
+      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        pinchStartDistRef.current = getDistance(e.touches[0], e.touches[1]);
+        pinchStartZoomRef.current = zoomRef.current;
+        pinchPendingZoomRef.current = zoomRef.current;
+        touchStartXRef.current = null;
+        touchStartYRef.current = null;
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStartDistRef.current && pinchStartDistRef.current > 10) {
+        e.preventDefault();
+        const dist = getDistance(e.touches[0], e.touches[1]);
+        const ratio = dist / pinchStartDistRef.current;
+        const clamped = Math.max(0.75, Math.min(4, pinchStartZoomRef.current * ratio));
+        pinchPendingZoomRef.current = clamped;
+
+        // Instant GPU CSS scale while fingers move; PDF.js re-renders sharp when released
+        const wrap = canvasWrapRef.current;
+        if (wrap) {
+          const visualRatio = clamped / Math.max(0.1, pinchStartZoomRef.current);
+          wrap.style.transform = `scale(${visualRatio})`;
+          wrap.style.transformOrigin = 'center center';
+          wrap.style.willChange = 'transform';
+        }
+        showPinchBadge(clamped);
+      }
+    };
+
+    const finishPinch = (e: TouchEvent) => {
+      if (pinchStartDistRef.current !== null && e.touches.length < 2) {
+        const finalZoom = pinchPendingZoomRef.current;
+        pinchStartDistRef.current = null;
+        pinchPendingZoomRef.current = null;
+        pinchCooldownRef.current = Date.now() + 280;
+
+        const wrap = canvasWrapRef.current;
+        if (wrap) {
+          wrap.style.transform = '';
+          wrap.style.willChange = '';
+        }
+
+        if (finalZoom !== null) {
+          const rounded = Math.round(finalZoom * 100) / 100;
+          setZoom(rounded);
+          showPinchBadge(rounded);
+        }
+      }
+    };
+
+    stage.addEventListener('touchstart', onTouchStart, { passive: true });
+    stage.addEventListener('touchmove', onTouchMove, { passive: false });
+    stage.addEventListener('touchend', finishPinch, { passive: true });
+    stage.addEventListener('touchcancel', finishPinch, { passive: true });
+
+    return () => {
+      stage.removeEventListener('touchstart', onTouchStart);
+      stage.removeEventListener('touchmove', onTouchMove);
+      stage.removeEventListener('touchend', finishPinch);
+      stage.removeEventListener('touchcancel', finishPinch);
+    };
+  }, [pdfDoc, isFullscreen, showPinchBadge]);
+
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (zoom > 1.15) return;
+    if (e.touches.length !== 1 || pinchStartDistRef.current !== null || Date.now() < pinchCooldownRef.current) {
+      touchStartXRef.current = null;
+      return;
+    }
+    if (zoom > 1.05) return;
     touchStartXRef.current = e.touches[0]?.clientX ?? null;
     touchStartYRef.current = e.touches[0]?.clientY ?? null;
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartXRef.current === null || zoom > 1.15) return;
+    if (
+      touchStartXRef.current === null ||
+      pinchStartDistRef.current !== null ||
+      Date.now() < pinchCooldownRef.current ||
+      zoom > 1.05
+    ) {
+      touchStartXRef.current = null;
+      touchStartYRef.current = null;
+      return;
+    }
     const endX = e.changedTouches[0]?.clientX ?? touchStartXRef.current;
     const endY = e.changedTouches[0]?.clientY ?? (touchStartYRef.current ?? 0);
     const diffX = endX - touchStartXRef.current;
@@ -280,9 +386,23 @@ export function PdfCanvasViewer({
   };
 
   const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    // Ignore clicks on buttons/inputs
+    // Ignore clicks on buttons/inputs or immediately after pinch
     if ((e.target as HTMLElement).closest('button, input, form, a')) return;
-    if (zoom > 1.15) return;
+    if (Date.now() < pinchCooldownRef.current) return;
+    if (zoom > 1.05) {
+      if (isFullscreen) {
+        const now = Date.now();
+        if (now - lastTapRef.current < 270) {
+          lastTapRef.current = 0;
+          setZoom(1);
+          showPinchBadge(1);
+          return;
+        }
+        lastTapRef.current = now;
+        setControlsVisible((v) => !v);
+      }
+      return;
+    }
 
     const now = Date.now();
     if (now - lastTapRef.current < 270) {
@@ -397,7 +517,7 @@ export function PdfCanvasViewer({
               <button
                 type="button"
                 aria-label="Увеличить масштаб"
-                onClick={() => setZoom((z) => Math.min(2.6, Math.round((z + 0.25) * 100) / 100))}
+                onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.25) * 100) / 100))}
                 className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white inline-flex items-center justify-center backdrop-blur-sm cursor-pointer"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
@@ -420,12 +540,24 @@ export function PdfCanvasViewer({
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
           onClick={handleStageClick}
-          className="flex-1 w-full h-full overflow-auto flex items-center justify-center p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+          className={`flex-1 w-full h-full overflow-auto flex p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] touch-pan-x touch-pan-y ${
+            zoom > 1.05 ? 'items-start justify-start' : 'items-center justify-center'
+          }`}
         >
-          <div key={flipKey} className={`inline-flex items-center justify-center ${pageAnimClass}`}>
+          <div
+            ref={canvasWrapRef}
+            key={flipKey}
+            className={`inline-flex items-center justify-center ${pageAnimClass}`}
+          >
             <canvas ref={canvasRef} className="block rounded-sm shadow-2xl bg-white max-w-none" />
           </div>
         </div>
+
+        {pinchBadge !== null && (
+          <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 px-4 py-2 rounded-full bg-black/80 text-white text-sm font-mono-tabular font-semibold backdrop-blur-md pointer-events-none shadow-lg">
+            {pinchBadge}%
+          </div>
+        )}
 
         {renderingPage && (
           <div className="absolute top-[max(3.6rem,calc(env(safe-area-inset-top)+3.2rem))] right-3 z-20 px-2.5 py-1 rounded-full bg-black/75 text-white/90 text-[11px] flex items-center gap-1.5 backdrop-blur-sm">
@@ -505,7 +637,7 @@ export function PdfCanvasViewer({
             </button>
           </div>
           <p className="text-[10px] text-center text-white/55">
-            Свайп или касание по краям — листать · по центру — скрыть панель
+            Два пальца — масштаб · свайп или края — листать · центр — скрыть панель
           </p>
         </div>
       </div>
@@ -582,7 +714,7 @@ export function PdfCanvasViewer({
           <button
             type="button"
             aria-label="Увеличить масштаб"
-            onClick={() => setZoom((z) => Math.min(2.4, Math.round((z + 0.2) * 100) / 100))}
+            onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.2) * 100) / 100))}
             className="w-8 h-8 rounded-md bg-sand text-ink inline-flex items-center justify-center cursor-pointer"
           >
             <ZoomIn className="w-3.5 h-3.5" />
@@ -599,17 +731,24 @@ export function PdfCanvasViewer({
         </div>
       </div>
 
-      {/* Rendered PDF Page Canvas (supports swipe & double-tap fullscreen!) */}
+      {/* Rendered PDF Page Canvas (supports pinch-to-zoom, swipe & double-tap fullscreen!) */}
       <div
         ref={stageRef}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
         onClick={handleStageClick}
-        className="relative w-full overflow-x-auto rounded-lg border border-rule bg-[#ECE6DA] dark:bg-[#231E18] p-2 flex justify-center min-h-[340px]"
+        className={`relative w-full overflow-auto rounded-lg border border-rule bg-[#ECE6DA] dark:bg-[#231E18] p-2 flex min-h-[340px] touch-pan-x touch-pan-y ${
+          zoom > 1.05 ? 'justify-start' : 'justify-center'
+        }`}
       >
-        <div key={flipKey} className={`inline-flex ${pageAnimClass}`}>
+        <div ref={canvasWrapRef} key={flipKey} className={`inline-flex ${pageAnimClass}`}>
           <canvas ref={canvasRef} className="block rounded shadow-sm bg-white max-w-none" />
         </div>
+        {pinchBadge !== null && (
+          <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 px-4 py-2 rounded-full bg-black/80 text-white text-sm font-mono-tabular font-semibold backdrop-blur-md pointer-events-none shadow-lg">
+            {pinchBadge}%
+          </div>
+        )}
         {renderingPage && (
           <div className="absolute top-3 right-3 px-2.5 py-1 rounded-md bg-sheet/90 border border-rule text-[11px] text-graphite flex items-center gap-1.5">
             <Loader2 className="w-3 h-3 animate-spin text-saffron" />
