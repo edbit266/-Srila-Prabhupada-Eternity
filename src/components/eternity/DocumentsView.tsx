@@ -59,6 +59,10 @@ export function DocumentsView({ highlightId, onNotify }: DocumentsViewProps) {
     setSaving(true);
     try {
       const saved = await addDocumentFile(selectedFile, title, category, description);
+      if (!saved) {
+        onNotify('Документ пропущен (дубликат).');
+        return;
+      }
       setSelectedFile(null);
       setTitle('');
       setDescription('');

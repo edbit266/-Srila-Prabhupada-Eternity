@@ -85,9 +85,14 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
           return;
         }
         const { volume, blob } = await parseBookUpload(uploadFile, newTitle, newAuthor);
-        await addUserBook(volume, blob);
-        setSelectedBookId(volume.id);
-        onNotify(`Книга «${volume.title}» загружена целиком (${volume.chapters.length} разд.) и открыта.`);
+        const saved = await addUserBook(volume, blob);
+        if (!saved) {
+          onNotify('Книга пропущена (дубликат).');
+          setSaving(false);
+          return;
+        }
+        setSelectedBookId(saved.id);
+        onNotify(`Книга «${saved.title}» сохранена (${saved.chapters.length} разд.) и открыта.`);
       } else {
         if (!newTitle.trim() || !newText.trim()) {
           onNotify('Введите название и текст книги или главы.');
@@ -111,9 +116,14 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
           progressPercent: 0,
           addedAtMs: Date.now(),
         };
-        await addUserBook(volume);
-        setSelectedBookId(volume.id);
-        onNotify(`Текст «${volume.title}» добавлен и открыт.`);
+        const saved = await addUserBook(volume);
+        if (!saved) {
+          onNotify('Текст пропущен (дубликат).');
+          setSaving(false);
+          return;
+        }
+        setSelectedBookId(saved.id);
+        onNotify(`Текст «${saved.title}» добавлен и открыт.`);
       }
       setUploadFile(null);
       setNewTitle('');
@@ -153,7 +163,7 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
               : undefined
           }
           onUpdateBook={async (updated) => {
-            await addUserBook(updated);
+            await addUserBook(updated, undefined, { skipDuplicateCheck: true });
           }}
           onUploadFullBook={() => {
             setAddMode('file');

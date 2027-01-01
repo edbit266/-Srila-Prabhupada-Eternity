@@ -7,6 +7,15 @@ import { BUILTIN_BOOKS } from '../data/eternityBooks';
 import { BUILTIN_AUDIO_ITEMS } from '../data/eternityAudio';
 import { BUILTIN_LAKSHMI_TEXTS } from '../data/lakshmiNarayana';
 import { BUILTIN_HISTORY_ARTICLES } from '../data/prabhupadaHistory';
+import { DuplicatePromptModal } from '../components/eternity/DuplicatePromptModal';
+import {
+  DUPLICATE_KIND_LABELS,
+  findDuplicateMatch,
+  type DuplicateDecision,
+  type DuplicateFileKind,
+  type DuplicatePromptState,
+} from '../lib/duplicateCheck';
+import { formatBytes } from '../lib/eternityStore';
 import type {
   AudioSection,
   DocumentItem,
@@ -123,8 +132,17 @@ interface EternityContextValue {
   setPlaybackRate: (rate: number) => void;
   closeAudioPlayer: () => void;
 
+  // Batch import duplicate resolution helpers
+  beginImportBatch: (totalFiles: number) => void;
+  updateImportBatchRemaining: (remaining: number) => void;
+  endImportBatch: () => { added: number; replaced: number; skipped: number };
+
   // Mutations
-  addUserBook: (book: EternityBookVolume, pdfBlob?: Blob) => Promise<void>;
+  addUserBook: (
+    book: EternityBookVolume,
+    pdfBlob?: Blob,
+    options?: { skipDuplicateCheck?: boolean }
+  ) => Promise<EternityBookVolume | null>;
   deleteUserBook: (bookId: string) => Promise<void>;
   setBookProgress: (bookId: string, pct: number) => Promise<void>;
   setBookPosition: (bookId: string, pos: ReadingPosition, totalChapters: number) => Promise<void>;
@@ -133,7 +151,7 @@ interface EternityContextValue {
   addUserAudioFile: (
     file: File,
     meta: { title: string; artistOrSpeaker: string; series: string; section: AudioSection; description: string }
-  ) => Promise<EternityAudioItem>;
+  ) => Promise<EternityAudioItem | null>;
   addUserAudioUrl: (
     meta: { title: string; artistOrSpeaker: string; series: string; section: AudioSection; description: string; audioUrl: string }
   ) => Promise<EternityAudioItem>;
@@ -142,14 +160,14 @@ interface EternityContextValue {
   addLakshmiText: (item: Omit<LakshmiTextItem, 'id' | 'isUserAdded' | 'addedAtMs'>) => Promise<void>;
   deleteLakshmiText: (id: string) => Promise<void>;
 
-  addDocumentFile: (file: File, title: string, category: string, description: string) => Promise<DocumentItem>;
+  addDocumentFile: (file: File, title: string, category: string, description: string) => Promise<DocumentItem | null>;
   updateDocumentText: (docId: string, extractedText: string) => Promise<void>;
   deleteDocument: (docId: string) => Promise<void>;
 
-  addImageFile: (file: File, title: string, caption: string, category: GalleryImageItem['category']) => Promise<GalleryImageItem>;
+  addImageFile: (file: File, title: string, caption: string, category: GalleryImageItem['category']) => Promise<GalleryImageItem | null>;
   deleteImage: (imageId: string) => Promise<void>;
 
-  addVideoFile: (file: File, meta?: { title?: string; category?: string; description?: string }) => Promise<EternityVideoItem>;
+  addVideoFile: (file: File, meta?: { title?: string; category?: string; description?: string }) => Promise<EternityVideoItem | null>;
   addVideoUrl: (meta: { title: string; category?: string; description?: string; videoUrl: string; youtubeId?: string }) => Promise<EternityVideoItem>;
   deleteVideo: (videoId: string) => Promise<void>;
 
@@ -249,6 +267,85 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
   const [bookmarks, setBookmarks] = useState<string[]>([]);
   const [readingProgress, setReadingProgress] = useState<Record<string, number>>({});
   const [readingPositions, setReadingPositions] = useState<Record<string, ReadingPosition>>({});
+
+  // Live refs so sequential batch/folder uploads always detect newly added duplicates immediately
+  const userBooksRef = useRef<EternityBookVolume[]>([]);
+  const userAudioRef = useRef<EternityAudioItem[]>([]);
+  const documentsRef = useRef<DocumentItem[]>([]);
+  const userImagesRef = useRef<GalleryImageItem[]>([]);
+  const videosRef = useRef<EternityVideoItem[]>([]);
+  userBooksRef.current = userBooks;
+  userAudioRef.current = userAudio;
+  documentsRef.current = documents;
+  userImagesRef.current = userImages;
+  videosRef.current = videos;
+
+  // Global duplicate prompt modal & batch import tracking
+  const [duplicatePrompt, setDuplicatePrompt] = useState<DuplicatePromptState | null>(null);
+  const duplicateResolverRef = useRef<((decision: DuplicateDecision) => void) | null>(null);
+  const batchModeRef = useRef<'none' | 'ask' | 'replace_all' | 'skip_all'>('none');
+  const batchRemainingRef = useRef<number>(0);
+  const batchStatsRef = useRef<{ added: number; replaced: number; skipped: number }>({
+    added: 0,
+    replaced: 0,
+    skipped: 0,
+  });
+
+  const beginImportBatch = useCallback((totalFiles: number) => {
+    batchModeRef.current = totalFiles > 1 ? 'ask' : 'none';
+    batchRemainingRef.current = Math.max(0, totalFiles - 1);
+    batchStatsRef.current = { added: 0, replaced: 0, skipped: 0 };
+  }, []);
+
+  const updateImportBatchRemaining = useCallback((remaining: number) => {
+    batchRemainingRef.current = Math.max(0, remaining);
+  }, []);
+
+  const endImportBatch = useCallback(() => {
+    batchModeRef.current = 'none';
+    batchRemainingRef.current = 0;
+    const stats = { ...batchStatsRef.current };
+    batchStatsRef.current = { added: 0, replaced: 0, skipped: 0 };
+    return stats;
+  }, []);
+
+  const handleResolveDuplicate = useCallback((decision: DuplicateDecision) => {
+    setDuplicatePrompt(null);
+    if (decision === 'replace_all') batchModeRef.current = 'replace_all';
+    if (decision === 'skip_all') batchModeRef.current = 'skip_all';
+    const resolver = duplicateResolverRef.current;
+    duplicateResolverRef.current = null;
+    resolver?.(decision);
+  }, []);
+
+  const askDuplicateAction = useCallback(
+    async (info: {
+      kind: DuplicateFileKind;
+      existingId: string;
+      existingTitle: string;
+      existingFileName?: string;
+      existingMeta: string;
+      incomingTitle: string;
+      incomingFileName?: string;
+      incomingSizeBytes?: number;
+    }): Promise<'replace' | 'skip'> => {
+      if (batchModeRef.current === 'replace_all') return 'replace';
+      if (batchModeRef.current === 'skip_all') return 'skip';
+
+      return await new Promise<'replace' | 'skip'>((resolve) => {
+        duplicateResolverRef.current = (decision) => {
+          resolve(decision === 'replace' || decision === 'replace_all' ? 'replace' : 'skip');
+        };
+        setDuplicatePrompt({
+          ...info,
+          kindLabel: DUPLICATE_KIND_LABELS[info.kind],
+          isBatch: batchModeRef.current === 'ask',
+          remainingInBatch: batchRemainingRef.current,
+        });
+      });
+    },
+    []
+  );
 
   // Audio playback state & playlist queue
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -496,14 +593,63 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // Books
-  const addUserBook = useCallback(async (book: EternityBookVolume, pdfBlob?: Blob) => {
-    if (pdfBlob) await blobSet(`book:${book.id}`, pdfBlob);
-    setUserBooks((prev) => {
-      const next = [book, ...prev.filter((b) => b.id !== book.id)];
-      void kvSet(K_USER_BOOKS, next);
-      return next;
-    });
-  }, []);
+  const addUserBook = useCallback(
+    async (
+      book: EternityBookVolume,
+      pdfBlob?: Blob,
+      options?: { skipDuplicateCheck?: boolean }
+    ): Promise<EternityBookVolume | null> => {
+      const existingById = userBooksRef.current.find((b) => b.id === book.id);
+      let targetId = book.id;
+      let isReplace = false;
+
+      if (!options?.skipDuplicateCheck && !existingById) {
+        const dup = findDuplicateMatch(
+          userBooksRef.current.map((b) => ({
+            id: b.id,
+            title: b.title,
+            fileName: b.fileName,
+            meta: `${b.categoryLabel} · ${b.volumeBadge}`,
+          })),
+          book.fileName,
+          book.title
+        );
+        if (dup) {
+          const action = await askDuplicateAction({
+            kind: 'book',
+            existingId: dup.id,
+            existingTitle: dup.title,
+            existingFileName: dup.fileName,
+            existingMeta: dup.meta,
+            incomingTitle: book.title,
+            incomingFileName: book.fileName,
+            incomingSizeBytes: pdfBlob?.size,
+          });
+          if (action === 'skip') {
+            batchStatsRef.current.skipped += 1;
+            return null;
+          }
+          targetId = dup.id;
+          isReplace = true;
+        }
+      }
+
+      const finalBook: EternityBookVolume = { ...book, id: targetId };
+      if (pdfBlob) await blobSet(`book:${targetId}`, pdfBlob);
+
+      const nextList = [finalBook, ...userBooksRef.current.filter((b) => b.id !== targetId)];
+      userBooksRef.current = nextList;
+      setUserBooks(nextList);
+      void kvSet(K_USER_BOOKS, nextList);
+
+      if (!existingById && !options?.skipDuplicateCheck) {
+        if (isReplace) batchStatsRef.current.replaced += 1;
+        else batchStatsRef.current.added += 1;
+      }
+      return finalBook;
+    },
+    [askDuplicateAction]
+  );
 
   const deleteUserBook = useCallback(async (bookId: string) => {
     await blobDelete(`book:${bookId}`);
@@ -558,14 +704,51 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
     async (
       file: File,
       meta: { title: string; artistOrSpeaker: string; series: string; section: AudioSection; description: string }
-    ): Promise<EternityAudioItem> => {
-      const id = `uaudio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      await blobSet(`audio:${id}`, file);
+    ): Promise<EternityAudioItem | null> => {
+      const incomingTitle = meta.title.trim() || file.name.replace(/\.[^.]+$/, '');
+      const dup = findDuplicateMatch(
+        userAudioRef.current.map((a) => ({
+          id: a.id,
+          title: a.title,
+          fileName: a.fileName,
+          meta: `${a.sectionLabel} · ${a.series} · ${a.durationLabel}`,
+        })),
+        file.name,
+        incomingTitle
+      );
+
+      let targetId = `uaudio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      let isReplace = false;
+
+      if (dup) {
+        const action = await askDuplicateAction({
+          kind: 'audio',
+          existingId: dup.id,
+          existingTitle: dup.title,
+          existingFileName: dup.fileName,
+          existingMeta: dup.meta,
+          incomingTitle,
+          incomingFileName: file.name,
+          incomingSizeBytes: file.size,
+        });
+        if (action === 'skip') {
+          batchStatsRef.current.skipped += 1;
+          return null;
+        }
+        targetId = dup.id;
+        isReplace = true;
+      }
+
+      if (isReplace && currentAudio?.id === targetId) {
+        closeAudioPlayer();
+      }
+
+      await blobSet(`audio:${targetId}`, file);
       const item: EternityAudioItem = {
-        id,
+        id: targetId,
         section: meta.section,
         sectionLabel: SECTION_LABELS[meta.section],
-        title: meta.title.trim() || file.name.replace(/\.[^.]+$/, ''),
+        title: incomingTitle,
         artistOrSpeaker: meta.artistOrSpeaker.trim() || 'Шрила Прабхупада',
         series: meta.series.trim() || 'Личный архив MP3',
         durationLabel: `${(file.size / (1024 * 1024)).toFixed(1)} МБ`,
@@ -575,14 +758,16 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         isUserAdded: true,
         addedAtMs: Date.now(),
       };
-      setUserAudio((prev) => {
-        const next = [item, ...prev];
-        void kvSet(K_USER_AUDIO, next);
-        return next;
-      });
+      const nextList = [item, ...userAudioRef.current.filter((a) => a.id !== targetId)];
+      userAudioRef.current = nextList;
+      setUserAudio(nextList);
+      void kvSet(K_USER_AUDIO, nextList);
+
+      if (isReplace) batchStatsRef.current.replaced += 1;
+      else batchStatsRef.current.added += 1;
       return item;
     },
-    []
+    [askDuplicateAction, currentAudio, closeAudioPlayer]
   );
 
   const addUserAudioUrl = useCallback(
@@ -660,9 +845,42 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
 
   // Documents
   const addDocumentFile = useCallback(
-    async (file: File, title: string, category: string, description: string): Promise<DocumentItem> => {
-      const id = `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      await blobSet(`doc:${id}`, file);
+    async (file: File, title: string, category: string, description: string): Promise<DocumentItem | null> => {
+      const incomingTitle = title.trim() || file.name;
+      const dup = findDuplicateMatch(
+        documentsRef.current.map((d) => ({
+          id: d.id,
+          title: d.title,
+          fileName: d.fileName,
+          meta: `${d.fileFormat} · ${formatBytes(d.fileSizeBytes)} · ${d.category}`,
+        })),
+        file.name,
+        incomingTitle
+      );
+
+      let targetId = `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      let isReplace = false;
+
+      if (dup) {
+        const action = await askDuplicateAction({
+          kind: 'doc',
+          existingId: dup.id,
+          existingTitle: dup.title,
+          existingFileName: dup.fileName,
+          existingMeta: dup.meta,
+          incomingTitle,
+          incomingFileName: file.name,
+          incomingSizeBytes: file.size,
+        });
+        if (action === 'skip') {
+          batchStatsRef.current.skipped += 1;
+          return null;
+        }
+        targetId = dup.id;
+        isReplace = true;
+      }
+
+      await blobSet(`doc:${targetId}`, file);
       const ext = file.name.includes('.') ? file.name.split('.').pop()?.toUpperCase() || 'FILE' : 'FILE';
       let extractedText = '';
       if (file.type.startsWith('text/') || /\.(txt|md|json|csv|html?)$/i.test(file.name)) {
@@ -673,8 +891,8 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         }
       }
       const item: DocumentItem = {
-        id,
-        title: title.trim() || file.name,
+        id: targetId,
+        title: incomingTitle,
         category: category.trim() || 'Общие документы',
         description: description.trim() || 'Документ сохранён офлайн на устройстве.',
         fileName: file.name,
@@ -690,14 +908,16 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         }),
         addedAtMs: Date.now(),
       };
-      setDocuments((prev) => {
-        const next = [item, ...prev];
-        void kvSet(K_DOCS, next);
-        return next;
-      });
+      const nextList = [item, ...documentsRef.current.filter((d) => d.id !== targetId)];
+      documentsRef.current = nextList;
+      setDocuments(nextList);
+      void kvSet(K_DOCS, nextList);
+
+      if (isReplace) batchStatsRef.current.replaced += 1;
+      else batchStatsRef.current.added += 1;
       return item;
     },
-    []
+    [askDuplicateAction]
   );
 
   const updateDocumentText = useCallback(async (docId: string, extractedText: string) => {
@@ -726,12 +946,45 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
       title: string,
       caption: string,
       category: GalleryImageItem['category']
-    ): Promise<GalleryImageItem> => {
-      const id = `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      await blobSet(`img:${id}`, file);
+    ): Promise<GalleryImageItem | null> => {
+      const incomingTitle = title.trim() || file.name.replace(/\.[^.]+$/, '');
+      const dup = findDuplicateMatch(
+        userImagesRef.current.map((im) => ({
+          id: im.id,
+          title: im.title,
+          fileName: im.fileName,
+          meta: im.categoryLabel,
+        })),
+        file.name,
+        incomingTitle
+      );
+
+      let targetId = `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      let isReplace = false;
+
+      if (dup) {
+        const action = await askDuplicateAction({
+          kind: 'image',
+          existingId: dup.id,
+          existingTitle: dup.title,
+          existingFileName: dup.fileName,
+          existingMeta: dup.meta,
+          incomingTitle,
+          incomingFileName: file.name,
+          incomingSizeBytes: file.size,
+        });
+        if (action === 'skip') {
+          batchStatsRef.current.skipped += 1;
+          return null;
+        }
+        targetId = dup.id;
+        isReplace = true;
+      }
+
+      await blobSet(`img:${targetId}`, file);
       const item: GalleryImageItem = {
-        id,
-        title: title.trim() || file.name.replace(/\.[^.]+$/, ''),
+        id: targetId,
+        title: incomingTitle,
         caption: caption.trim(),
         category,
         categoryLabel: IMG_CAT_LABELS[category],
@@ -740,14 +993,16 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         isUserAdded: true,
         addedAtMs: Date.now(),
       };
-      setUserImages((prev) => {
-        const next = [item, ...prev];
-        void kvSet(K_USER_IMAGES, next);
-        return next;
-      });
+      const nextList = [item, ...userImagesRef.current.filter((im) => im.id !== targetId)];
+      userImagesRef.current = nextList;
+      setUserImages(nextList);
+      void kvSet(K_USER_IMAGES, nextList);
+
+      if (isReplace) batchStatsRef.current.replaced += 1;
+      else batchStatsRef.current.added += 1;
       return item;
     },
-    []
+    [askDuplicateAction]
   );
 
   const deleteImage = useCallback(async (imageId: string) => {
@@ -764,12 +1019,45 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
     async (
       file: File,
       meta?: { title?: string; category?: string; description?: string }
-    ): Promise<EternityVideoItem> => {
-      const id = `uvideo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      await blobSet(`video:${id}`, file);
+    ): Promise<EternityVideoItem | null> => {
+      const incomingTitle = meta?.title?.trim() || file.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ');
+      const dup = findDuplicateMatch(
+        videosRef.current.map((v) => ({
+          id: v.id,
+          title: v.title,
+          fileName: v.fileName,
+          meta: `${v.category}${v.fileSizeBytes ? ` · ${formatBytes(v.fileSizeBytes)}` : ''}`,
+        })),
+        file.name,
+        incomingTitle
+      );
+
+      let targetId = `uvideo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      let isReplace = false;
+
+      if (dup) {
+        const action = await askDuplicateAction({
+          kind: 'video',
+          existingId: dup.id,
+          existingTitle: dup.title,
+          existingFileName: dup.fileName,
+          existingMeta: dup.meta,
+          incomingTitle,
+          incomingFileName: file.name,
+          incomingSizeBytes: file.size,
+        });
+        if (action === 'skip') {
+          batchStatsRef.current.skipped += 1;
+          return null;
+        }
+        targetId = dup.id;
+        isReplace = true;
+      }
+
+      await blobSet(`video:${targetId}`, file);
       const item: EternityVideoItem = {
-        id,
-        title: meta?.title?.trim() || file.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' '),
+        id: targetId,
+        title: incomingTitle,
         category: meta?.category?.trim() || 'Мои видео',
         description: meta?.description?.trim() || 'Видеофайл сохранён офлайн на устройстве.',
         fileName: file.name,
@@ -778,14 +1066,16 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         hasLocalBlob: true,
         addedAtMs: Date.now(),
       };
-      setVideos((prev) => {
-        const next = [item, ...prev];
-        void kvSet(K_USER_VIDEOS, next);
-        return next;
-      });
+      const nextList = [item, ...videosRef.current.filter((v) => v.id !== targetId)];
+      videosRef.current = nextList;
+      setVideos(nextList);
+      void kvSet(K_USER_VIDEOS, nextList);
+
+      if (isReplace) batchStatsRef.current.replaced += 1;
+      else batchStatsRef.current.added += 1;
       return item;
     },
-    []
+    [askDuplicateAction]
   );
 
   const addVideoUrl = useCallback(
@@ -1343,6 +1633,9 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         seekAudio,
         setPlaybackRate,
         closeAudioPlayer,
+        beginImportBatch,
+        updateImportBatchRemaining,
+        endImportBatch,
         addUserBook,
         deleteUserBook,
         setBookProgress,
@@ -1377,6 +1670,7 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
       }}
     >
       {children}
+      <DuplicatePromptModal prompt={duplicatePrompt} onResolve={handleResolveDuplicate} />
     </EternityContext.Provider>
   );
 }

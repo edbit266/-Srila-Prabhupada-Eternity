@@ -322,14 +322,18 @@ export function LakshmiView({ highlightId, onNotify }: LakshmiViewProps) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !attachTarget) return;
-    await addUserAudioFile(file, {
+    const saved = await addUserAudioFile(file, {
       title: `${attachTarget.title} (${file.name.replace(/\.[^.]+$/, '')})`,
       artistOrSpeaker: 'Прикреплённое MP3',
       series: `mantra:${attachTarget.id}`,
       section: 'lakshmi',
       description: `Аудиозапись, прикреплённая к мантре «${attachTarget.title}».`,
     });
-    onNotify(`MP3 прикреплено к мантре «${attachTarget.title}» и сохранено офлайн.`);
+    if (!saved) {
+      onNotify('Аудиофайл пропущен (дубликат).');
+    } else {
+      onNotify(`MP3 прикреплено к мантре «${attachTarget.title}» и сохранено офлайн.`);
+    }
     setAttachTarget(null);
   };
 
@@ -463,13 +467,17 @@ export function LakshmiView({ highlightId, onNotify }: LakshmiViewProps) {
       onNotify('Выберите MP3 или аудиофайл.');
       return;
     }
-    await addUserAudioFile(aFile, {
+    const saved = await addUserAudioFile(aFile, {
       title: aTitle || aFile.name.replace(/\.[^.]+$/, ''),
       artistOrSpeaker: aArtist || 'Традиционное исполнение',
       series: 'Священные мантры',
       section: 'lakshmi',
       description: 'Загружено вручную в раздел «Мантры».',
     });
+    if (!saved) {
+      onNotify('Аудиофайл пропущен (дубликат).');
+      return;
+    }
     setATitle('');
     setAArtist('');
     setAFile(null);
@@ -483,7 +491,11 @@ export function LakshmiView({ highlightId, onNotify }: LakshmiViewProps) {
       onNotify('Выберите изображение.');
       return;
     }
-    await addImageFile(iFile, iTitle || iFile.name.replace(/\.[^.]+$/, ''), iCaption, 'lakshmi');
+    const saved = await addImageFile(iFile, iTitle || iFile.name.replace(/\.[^.]+$/, ''), iCaption, 'lakshmi');
+    if (!saved) {
+      onNotify('Изображение пропущено (дубликат).');
+      return;
+    }
     setITitle('');
     setICaption('');
     setIFile(null);

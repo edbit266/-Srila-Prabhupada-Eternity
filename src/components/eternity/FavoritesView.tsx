@@ -195,6 +195,9 @@ export function FavoritesView({ onNavigateToHit, onSelectTab, onNotify }: Favori
     addVideoFile,
     addVideoUrl,
     deleteVideo,
+    beginImportBatch,
+    updateImportBatchRemaining,
+    endImportBatch,
   } = useEternity();
 
   const [filter, setFilter] = useState<FavFilter>('all');
@@ -283,6 +286,7 @@ export function FavoritesView({ onNavigateToHit, onSelectTab, onNotify }: Favori
     if (!fileList || fileList.length === 0) return;
     const sorted = sortFilesNaturally(Array.from(fileList));
     setAutoBusy(true);
+    beginImportBatch(sorted.length);
 
     const counts = { audio: 0, book: 0, video: 0, doc: 0, image: 0 };
 
@@ -294,6 +298,7 @@ export function FavoritesView({ onNavigateToHit, onSelectTab, onNotify }: Favori
 
       for (let i = 0; i < ordered.length; i += 1) {
         const file = ordered[i];
+        updateImportBatchRemaining(ordered.length - i - 1);
         const kind = detectFileCategory(file);
         const folder = extractFolderName(file, 'Избранное');
         const cleanTitle = cleanTrackTitle(file.name);
@@ -307,25 +312,41 @@ export function FavoritesView({ onNavigateToHit, onSelectTab, onNotify }: Favori
             section: 'user',
             description: `Автоматически добавлено в «Музыка» (${folder}).`,
           });
-          await toggleBookmark(favKey('audio', created.id));
-          counts.audio += 1;
+          if (created) {
+            if (!isFavorited(bookmarks, 'audio', created.id)) {
+              await toggleBookmark(favKey('audio', created.id));
+            }
+            counts.audio += 1;
+          }
         } else if (kind === 'video') {
           const created = await addVideoFile(file, {
             title: cleanTitle,
             category: folder === 'Избранное' ? 'Мои видео' : folder,
             description: `Сохранено офлайн в «Видео».`,
           });
-          await toggleBookmark(favKey('video', created.id));
-          counts.video += 1;
+          if (created) {
+            if (!isFavorited(bookmarks, 'video', created.id)) {
+              await toggleBookmark(favKey('video', created.id));
+            }
+            counts.video += 1;
+          }
         } else if (kind === 'book') {
           const { volume, blob } = await parseBookUpload(file, cleanTitle);
-          await addUserBook(volume, blob);
-          await toggleBookmark(favKey('book', volume.id));
-          counts.book += 1;
+          const created = await addUserBook(volume, blob);
+          if (created) {
+            if (!isFavorited(bookmarks, 'book', created.id)) {
+              await toggleBookmark(favKey('book', created.id));
+            }
+            counts.book += 1;
+          }
         } else if (kind === 'image') {
           const created = await addImageFile(file, cleanTitle, 'Добавлено через «Избранное».', 'personal');
-          await toggleBookmark(favKey('img', created.id));
-          counts.image += 1;
+          if (created) {
+            if (!isFavorited(bookmarks, 'img', created.id)) {
+              await toggleBookmark(favKey('img', created.id));
+            }
+            counts.image += 1;
+          }
         } else {
           const created = await addDocumentFile(
             file,
@@ -333,24 +354,32 @@ export function FavoritesView({ onNavigateToHit, onSelectTab, onNotify }: Favori
             folder === 'Избранное' ? 'Избранные документы' : folder,
             'Автоматически добавлено в «Документы».'
           );
-          await toggleBookmark(favKey('doc', created.id));
-          counts.doc += 1;
+          if (created) {
+            if (!isFavorited(bookmarks, 'doc', created.id)) {
+              await toggleBookmark(favKey('doc', created.id));
+            }
+            counts.doc += 1;
+          }
         }
       }
 
+      const stats = endImportBatch();
       const parts: string[] = [];
       if (counts.audio > 0) parts.push(`Музыка: ${counts.audio}`);
       if (counts.book > 0) parts.push(`Книги: ${counts.book}`);
       if (counts.video > 0) parts.push(`Видео: ${counts.video}`);
       if (counts.doc > 0) parts.push(`Документы: ${counts.doc}`);
       if (counts.image > 0) parts.push(`Фото: ${counts.image}`);
+      if (stats.replaced > 0) parts.push(`заменено: ${stats.replaced}`);
+      if (stats.skipped > 0) parts.push(`пропущено дублей: ${stats.skipped}`);
 
       onNotify(
         parts.length > 0
-          ? `Файлы автоматически распределены — ${parts.join(', ')}.`
-          : 'Не удалось распознать выбранные файлы.'
+          ? `Результат — ${parts.join(', ')}.`
+          : 'Новых файлов не добавлено.'
       );
     } catch {
+      endImportBatch();
       onNotify('Ошибка при сохранении части файлов. Проверьте свободную память устройства.');
     } finally {
       setAutoBusy(false);
@@ -365,11 +394,12 @@ export function FavoritesView({ onNavigateToHit, onSelectTab, onNotify }: Favori
     if (!fileList || fileList.length === 0) return;
     const files = sortFilesNaturally(Array.from(fileList));
     setAutoBusy(true);
-    let saved = 0;
+    beginImportBatch(files.length);
 
     try {
       for (let i = 0; i < files.length; i += 1) {
         const file = files[i];
+        updateImportBatchRemaining(files.length - i - 1);
         setAutoProgress(`Загрузка видео ${i + 1} из ${files.length}: ${file.name}`);
         const folder = extractFolderName(file, 'Мои видео');
         const created = await addVideoFile(file, {
@@ -377,16 +407,23 @@ export function FavoritesView({ onNavigateToHit, onSelectTab, onNotify }: Favori
           category: folder === 'Мои видео' ? 'Мои видео' : folder,
           description: 'Сохранено офлайн с телефона в «Избранное → Видео».',
         });
-        await toggleBookmark(favKey('video', created.id));
-        saved += 1;
+        if (created && !isFavorited(bookmarks, 'video', created.id)) {
+          await toggleBookmark(favKey('video', created.id));
+        }
       }
+      const stats = endImportBatch();
       setFilter('videos');
+      const parts: string[] = [];
+      if (stats.added > 0) parts.push(`добавлено: ${stats.added}`);
+      if (stats.replaced > 0) parts.push(`заменено: ${stats.replaced}`);
+      if (stats.skipped > 0) parts.push(`пропущено: ${stats.skipped}`);
       onNotify(
-        saved === 1
-          ? 'Видео загружено с телефона в «Избранное → Видео».'
-          : `Загружено видео с телефона: ${saved}.`
+        parts.length > 0
+          ? `Видео — ${parts.join(', ')}.`
+          : 'Видео не добавлено.'
       );
     } catch {
+      endImportBatch();
       onNotify('Не удалось сохранить видеофайл. Проверьте свободную память устройства.');
     } finally {
       setAutoBusy(false);

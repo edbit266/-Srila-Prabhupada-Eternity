@@ -50,6 +50,9 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
     deleteUserAudio,
     bookmarks,
     toggleBookmark,
+    beginImportBatch,
+    updateImportBatchRemaining,
+    endImportBatch,
   } = useEternity();
 
   const [activeTab, setActiveTab] = useState<AudioTab>('user');
@@ -122,12 +125,13 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
     }
 
     setImporting(true);
-    let addedCount = 0;
+    beginImportBatch(audioFiles.length);
     try {
       // Upload in reverse so when context prepends newest first, the first track (01) stays on TOP!
       const reversed = [...audioFiles].reverse();
       for (let i = 0; i < reversed.length; i += 1) {
         const file = reversed[i];
+        updateImportBatchRemaining(reversed.length - i - 1);
         setImportProgress(`Загрузка ${i + 1} из ${reversed.length}: ${file.name}`);
         const folderName = extractFolderName(file, targetMeta.defaultSeries);
         await addUserAudioFile(file, {
@@ -137,14 +141,19 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
           section: targetMeta.targetSection,
           description: `Папка «${folderName}» · сохранено офлайн.`,
         });
-        addedCount += 1;
       }
+      const stats = endImportBatch();
+      const parts: string[] = [];
+      if (stats.added > 0) parts.push(`добавлено: ${stats.added}`);
+      if (stats.replaced > 0) parts.push(`заменено: ${stats.replaced}`);
+      if (stats.skipped > 0) parts.push(`пропущено: ${stats.skipped}`);
       onNotify(
-        addedCount === 1
-          ? `Мелодия добавлена в раздел «${targetMeta.label}».`
-          : `Загружено мелодий в «${targetMeta.label}»: ${addedCount} (можно слушать подряд в столбец!).`
+        parts.length > 0
+          ? `«${targetMeta.label}» — ${parts.join(', ')}.`
+          : 'Загрузка завершена без изменений.'
       );
     } catch {
+      endImportBatch();
       onNotify('Ошибка при сохранении части аудиофайлов. Проверьте свободную память устройства.');
     } finally {
       setImporting(false);
@@ -171,13 +180,17 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
           onNotify('Выберите MP3, WAV, M4A или OGG файл.');
           return;
         }
-        await addUserAudioFile(selectedFile, {
+        const saved = await addUserAudioFile(selectedFile, {
           title: title.trim() || cleanTrackTitle(selectedFile.name),
           artistOrSpeaker: speaker,
           series,
           section,
           description,
         });
+        if (!saved) {
+          onNotify('Файл пропущен (дубликат).');
+          return;
+        }
         onNotify('Аудиофайл сохранён офлайн.');
       } else {
         const trimmedUrl = audioUrl.trim();

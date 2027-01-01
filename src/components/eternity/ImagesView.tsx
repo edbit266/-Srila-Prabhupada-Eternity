@@ -148,7 +148,11 @@ export function ImagesView({ highlightId, onNotify }: ImagesViewProps) {
       onNotify('Выберите файл изображения.');
       return;
     }
-    await addImageFile(file, title, caption, category);
+    const saved = await addImageFile(file, title, caption, category);
+    if (!saved) {
+      onNotify('Изображение пропущено (дубликат).');
+      return;
+    }
     setFile(null);
     setTitle('');
     setCaption('');
