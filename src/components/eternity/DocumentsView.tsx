@@ -3,24 +3,13 @@ import { Download, Eye, FileText, Heart, Sparkles, Trash2, Upload, X } from 'luc
 import { useEternity } from '../../context/EternityContext';
 import { blobGet, formatBytes } from '../../lib/eternityStore';
 import { favKey, isFavorited } from '../../lib/favorites';
+import { extractPdfTextLocally } from '../../lib/pdfClient';
+import { PdfCanvasViewer } from './PdfCanvasViewer';
 import type { DocumentItem } from '../../types/eternity';
 
 interface DocumentsViewProps {
   highlightId?: string | null;
   onNotify: (msg: string) => void;
-}
-
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = typeof reader.result === 'string' ? reader.result : '';
-      const idx = res.indexOf(',');
-      resolve(idx >= 0 ? res.slice(idx + 1) : res);
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
 }
 
 export function DocumentsView({ highlightId, onNotify }: DocumentsViewProps) {
@@ -34,8 +23,9 @@ export function DocumentsView({ highlightId, onNotify }: DocumentsViewProps) {
   const [saving, setSaving] = useState(false);
 
   const [previewDoc, setPreviewDoc] = useState<DocumentItem | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewBlob, setPreviewBlob] = useState<Blob | null>(null);
   const [extracting, setExtracting] = useState(false);
+  const [extractProgress, setExtractProgress] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -46,19 +36,16 @@ export function DocumentsView({ highlightId, onNotify }: DocumentsViewProps) {
 
   useEffect(() => {
     let active = true;
-    let objUrl: string | null = null;
     if (previewDoc && previewDoc.hasLocalBlob) {
       void blobGet(`doc:${previewDoc.id}`).then((blob) => {
         if (!active || !blob) return;
-        objUrl = URL.createObjectURL(blob);
-        setPreviewUrl(objUrl);
+        setPreviewBlob(blob);
       });
     } else {
-      setPreviewUrl(null);
+      setPreviewBlob(null);
     }
     return () => {
       active = false;
-      if (objUrl) URL.revokeObjectURL(objUrl);
     };
   }, [previewDoc]);
 
@@ -101,38 +88,28 @@ export function DocumentsView({ highlightId, onNotify }: DocumentsViewProps) {
 
   const handleExtractPdf = async (item: DocumentItem) => {
     setExtracting(true);
+    setExtractProgress('Открытие PDF…');
     try {
       const blob = await blobGet(`doc:${item.id}`);
       if (!blob) {
         onNotify('Файл не найден локально.');
         return;
       }
-      if (blob.size > 10 * 1024 * 1024) {
-        onNotify('Файл превышает 10 МБ — откройте его напрямую в просмотрщике.');
-        return;
-      }
-      const base64Data = await blobToBase64(blob);
-      const res = await fetch('/api/eternity/extract-pdf', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          base64Data,
-          mimeType: blob.type || item.mimeType || 'application/pdf',
-          fileName: item.fileName,
-        }),
+      const { text, numPages } = await extractPdfTextLocally(blob, (p, total) => {
+        setExtractProgress(`Стр. ${p}/${total}…`);
       });
-      const data = (await res.json()) as { text?: string; error?: string };
-      if (!res.ok || !data.text) {
-        onNotify(data.error || 'Не удалось извлечь текст.');
+      if (!text.trim()) {
+        onNotify(`В этом PDF (${numPages} стр.) нет текстового слоя — читайте его прямо в просмотрщике выше.`);
         return;
       }
-      await updateDocumentText(item.id, data.text);
-      setPreviewDoc((prev) => (prev && prev.id === item.id ? { ...prev, extractedText: data.text } : prev));
-      onNotify('Текст документа извлечён и добавлен в офлайн-поиск.');
+      await updateDocumentText(item.id, text);
+      setPreviewDoc((prev) => (prev && prev.id === item.id ? { ...prev, extractedText: text } : prev));
+      onNotify(`Текст документа извлечён (${numPages} стр.) и добавлен в офлайн-поиск.`);
     } catch {
-      onNotify('Для распознавания текста PDF нужно подключение к сети.');
+      onNotify('Не удалось извлечь текст из PDF.');
     } finally {
       setExtracting(false);
+      setExtractProgress('');
     }
   };
 
@@ -268,32 +245,32 @@ export function DocumentsView({ highlightId, onNotify }: DocumentsViewProps) {
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-4xl max-h-[90vh] rounded-xl bg-sheet border border-rule p-5 sm:p-6 shadow-2xl flex flex-col gap-4 overflow-hidden">
-            <div className="flex items-start justify-between gap-3 border-b border-rule pb-3">
+          <div className="w-full max-w-4xl max-h-[90dvh] rounded-xl bg-sheet border border-rule p-4 sm:p-6 shadow-2xl flex flex-col gap-4 overflow-hidden">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 border-b border-rule pb-3">
               <div className="min-w-0">
-                <p className="text-xs text-graphite font-mono-tabular">
+                <p className="text-xs text-graphite font-mono-tabular truncate">
                   {previewDoc.fileFormat} · {formatBytes(previewDoc.fileSizeBytes)} · {previewDoc.fileName}
                 </p>
                 <h2 className="font-display text-2xl sm:text-3xl font-semibold text-ink truncate">
                   {previewDoc.title}
                 </h2>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {previewDoc.fileFormat === 'PDF' && (
                   <button
                     type="button"
                     disabled={extracting}
                     onClick={() => void handleExtractPdf(previewDoc)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-sand text-saffron hover:bg-rule rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-sand text-saffron hover:bg-rule rounded-lg disabled:opacity-60 cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    {extracting ? 'Распознавание…' : 'Извлечь текст'}
+                    {extracting ? extractProgress || 'Извлечение…' : 'Извлечь текст'}
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => void handleDownload(previewDoc)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-saffron-solid text-on-accent hover:bg-saffron-hover rounded-lg cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-saffron-solid text-on-accent hover:bg-saffron-hover rounded-lg cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Скачать
@@ -310,12 +287,8 @@ export function DocumentsView({ highlightId, onNotify }: DocumentsViewProps) {
             </div>
 
             <div className="flex-1 overflow-y-auto space-y-4">
-              {previewDoc.fileFormat === 'PDF' && previewUrl && (
-                <iframe
-                  title={previewDoc.title}
-                  src={previewUrl}
-                  className="w-full h-[62vh] rounded-lg border border-rule bg-paper"
-                />
+              {previewDoc.fileFormat === 'PDF' && previewBlob && (
+                <PdfCanvasViewer blob={previewBlob} fileName={previewDoc.fileName} />
               )}
 
               {previewDoc.extractedText ? (

@@ -14,7 +14,9 @@ import {
   X,
 } from 'lucide-react';
 import { splitChapters } from '../../lib/eternityFileParser';
-import { blobGet } from '../../lib/eternityStore';
+import { blobGet, formatBytes } from '../../lib/eternityStore';
+import { extractPdfTextLocally } from '../../lib/pdfClient';
+import { PdfCanvasViewer } from './PdfCanvasViewer';
 import type { EternityBookVolume, ReadingPosition } from '../../types/eternity';
 
 interface BookReaderProps {
@@ -117,19 +119,6 @@ function snippetAround(haystack: string, q: string): string {
   return `${start > 0 ? '…' : ''}${clean.slice(start, end)}${end < clean.length ? '…' : ''}`;
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = typeof reader.result === 'string' ? reader.result : '';
-      const idx = res.indexOf(',');
-      resolve(idx >= 0 ? res.slice(idx + 1) : res);
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
-}
-
 export function BookReader({
   book,
   isBookmarked,
@@ -159,9 +148,11 @@ export function BookReader({
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // PDF state
+  // PDF state (rendered locally via PDF.js — works offline on Android APK with no 10 MB limit!)
+  const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [extracting, setExtracting] = useState(false);
+  const [extractProgress, setExtractProgress] = useState('');
 
   // Touch swipe tracking
   const touchStartXRef = useRef<number | null>(null);
@@ -198,12 +189,14 @@ export function BookReader({
     return n + clampedPageIdx + 1;
   }, [paginatedChapters, chapterIdx, clampedPageIdx]);
 
-  // Persist reading position on real change (avoid re-render loops)
+  // Persist reading position on real change (avoid re-render loops & avoid clobbering PDF page numbers)
+  const isRawPdfView = book.fileFormat === 'pdf' && book.chapters.length <= 1;
   const savePositionRef = useRef(onSavePosition);
   savePositionRef.current = onSavePosition;
   useEffect(() => {
+    if (isRawPdfView) return;
     savePositionRef.current({ chapterIdx, pageIdx: clampedPageIdx });
-  }, [book.id, chapterIdx, clampedPageIdx]);
+  }, [book.id, chapterIdx, clampedPageIdx, isRawPdfView]);
 
   // Load PDF blob if applicable
   useEffect(() => {
@@ -213,9 +206,11 @@ export function BookReader({
       void blobGet(`book:${book.id}`).then((blob) => {
         if (!active || !blob) return;
         objUrl = URL.createObjectURL(blob);
+        setPdfBlob(blob);
         setPdfUrl(objUrl);
       });
     } else {
+      setPdfBlob(null);
       setPdfUrl(null);
     }
     return () => {
@@ -353,45 +348,37 @@ export function BookReader({
   const handleExtractPdf = async () => {
     if (book.fileFormat !== 'pdf') return;
     setExtracting(true);
+    setExtractProgress('Открытие PDF…');
     try {
-      const blob = await blobGet(`book:${book.id}`);
+      const blob = pdfBlob || (await blobGet(`book:${book.id}`));
       if (!blob) {
         onNotify('PDF-файл не найден в локальном хранилище.');
         return;
       }
-      if (blob.size > 10 * 1024 * 1024) {
-        onNotify('Файл больше 10 МБ — читайте его напрямую в PDF-просмотрщике выше.');
-        return;
-      }
-      const base64Data = await blobToBase64(blob);
-      const res = await fetch('/api/eternity/extract-pdf', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          base64Data,
-          mimeType: blob.type || 'application/pdf',
-          fileName: book.fileName || `${book.title}.pdf`,
-        }),
+      const { text, numPages } = await extractPdfTextLocally(blob, (p, total) => {
+        setExtractProgress(`Стр. ${p} из ${total}…`);
       });
-      const data = (await res.json()) as { text?: string; error?: string };
-      if (!res.ok || !data.text) {
-        onNotify(data.error || 'Не удалось извлечь текст.');
+      if (!text.trim()) {
+        onNotify(
+          `В этом PDF (${numPages} стр.) нет текстового слоя (это скан страниц). Читайте его прямо в постраничном просмотрщике выше.`
+        );
         return;
       }
-      const chapters = splitChapters(data.text, book.title);
+      const chapters = splitChapters(text, book.title);
       const updated: EternityBookVolume = {
         ...book,
-        summary: data.text.replace(/\s+/g, ' ').slice(0, 220),
+        summary: text.replace(/\s+/g, ' ').slice(0, 220),
         chapters,
       };
       await onUpdateBook(updated);
       setChapterIdx(0);
       setPageIdx(0);
-      onNotify(`Текст извлечён (${chapters.length} разд.) — теперь работают страницы и поиск!`);
+      onNotify(`Текст извлечён (${numPages} стр., ${chapters.length} разд.) — теперь работают поиск и текстовые страницы!`);
     } catch {
-      onNotify('Для извлечения текста из PDF нужно подключение к сети.');
+      onNotify('Не удалось извлечь текст из PDF. Читайте книгу напрямую в постраничном просмотрщике выше.');
     } finally {
       setExtracting(false);
+      setExtractProgress('');
     }
   };
 
@@ -713,43 +700,54 @@ export function BookReader({
           ref={sheetRef}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
-          className="lg:col-span-9 bg-sheet border border-rule rounded-xl p-5 sm:p-10 space-y-6 scroll-mt-20"
+          className="lg:col-span-9 bg-sheet border border-rule rounded-xl p-3 sm:p-8 lg:p-10 space-y-6 scroll-mt-20 min-w-0 overflow-hidden"
         >
-          {/* PDF Direct Viewer */}
-          {book.fileFormat === 'pdf' && pdfUrl && (
-            <div className="space-y-3 border-b border-rule pb-6">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-graphite truncate">{book.fileName}</p>
-                <div className="flex items-center gap-2">
+          {/* PDF Direct Viewer (Offline PDF.js Canvas — works in Android APK for any file size!) */}
+          {book.fileFormat === 'pdf' && pdfBlob && (
+            <div className="space-y-3 border-b border-rule pb-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
+                <p className="text-xs text-graphite truncate min-w-0">
+                  {book.fileName} · <span className="font-mono-tabular">{formatBytes(pdfBlob.size)}</span>
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={extracting}
                     onClick={() => void handleExtractPdf()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-sand text-saffron hover:bg-rule rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-sand text-saffron hover:bg-rule rounded-lg disabled:opacity-60 cursor-pointer"
                   >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    {extracting ? 'Извлечение…' : 'Извлечь текст для поиска и страниц'}
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>{extracting ? extractProgress || 'Извлечение…' : 'Извлечь текст (офлайн)'}</span>
                   </button>
-                  <a
-                    href={pdfUrl}
-                    download={book.fileName || `${book.title}.pdf`}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-saffron-solid text-on-accent hover:bg-saffron-hover rounded-lg whitespace-nowrap"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Скачать PDF
-                  </a>
+                  {pdfUrl && (
+                    <a
+                      href={pdfUrl}
+                      download={book.fileName || `${book.title}.pdf`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-saffron-solid text-on-accent hover:bg-saffron-hover rounded-lg"
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span>Скачать PDF</span>
+                    </a>
+                  )}
                 </div>
               </div>
-              <iframe
-                title={book.title}
-                src={pdfUrl}
-                className="w-full h-[72vh] rounded-lg border border-rule bg-paper"
+              <PdfCanvasViewer
+                blob={pdfBlob}
+                fileName={book.fileName}
+                initialPage={(initialPosition?.pageIdx ?? 0) + 1}
+                onPageChange={(nextPdfPage) => {
+                  if (book.chapters.length <= 1) {
+                    savePositionRef.current({ chapterIdx: 0, pageIdx: nextPdfPage - 1 });
+                  }
+                }}
               />
             </div>
           )}
 
-          {/* Chapter Heading & Meta */}
-          <header className="space-y-2 border-b border-rule pb-4">
+          {/* Chapter Heading & Meta (hidden when displaying raw un-extracted PDF pages) */}
+          {!(isRawPdfView && pdfBlob) && (
+            <>
+              <header className="space-y-2 border-b border-rule pb-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-graphite font-mono-tabular">
               <span>
                 Раздел {chapterIdx + 1} из {book.chapters.length}
@@ -831,20 +829,22 @@ export function BookReader({
               </button>
             </div>
 
-            {chapter?.sourceUrl && (
-              <div className="pt-2 flex justify-center">
-                <a
-                  href={chapter.sourceUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-saffron hover:underline"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  Открыть полный текст этой главы с санскритом и комментариями (Vedabase.io)
-                </a>
-              </div>
-            )}
-          </footer>
+                {chapter?.sourceUrl && (
+                  <div className="pt-2 flex justify-center">
+                    <a
+                      href={chapter.sourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-saffron hover:underline"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Открыть полный текст этой главы с санскритом и комментариями (Vedabase.io)
+                    </a>
+                  </div>
+                )}
+              </footer>
+            </>
+          )}
         </article>
       </div>
 
