@@ -42,16 +42,126 @@ jobs:
 
       - name: Apply Srila Prabhupada app launcher icons
         run: |
+          set -euo pipefail
           RES_DIR="android/app/src/main/res"
-          # Remove default Capacitor blue-X vector drawables so our custom portrait is used
-          rm -f "$RES_DIR/drawable/ic_launcher_background.xml"
-          rm -f "$RES_DIR/drawable-v24/ic_launcher_foreground.xml"
-          rm -f "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml"
-          rm -f "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml"
-          rm -f "$RES_DIR"/mipmap-*/ic_launcher*.png
-          rm -f "$RES_DIR"/mipmap-*/ic_launcher*.webp
-          # Copy generated Srila Prabhupada launcher icons for all densities + adaptive XMLs
-          cp -rf build-assets/android/* "$RES_DIR/"
+
+          # Locate icon sources (prefer public/, fallback to dist/ built by Vite)
+          SRC_SQUARE=""
+          for candidate in "public/pwa-512x512.png" "dist/pwa-512x512.png"; do
+            if [ -f "$candidate" ]; then
+              SRC_SQUARE="$candidate"
+              break
+            fi
+          done
+
+          SRC_MASKABLE=""
+          for candidate in "public/pwa-maskable-512x512.png" "dist/pwa-maskable-512x512.png" "$SRC_SQUARE"; do
+            if [ -n "$candidate" ] && [ -f "$candidate" ]; then
+              SRC_MASKABLE="$candidate"
+              break
+            fi
+          done
+
+          if [ -d "build-assets/android" ] && [ -d "build-assets/android/mipmap-xxxhdpi" ]; then
+            echo "Using pre-generated icons from build-assets/android"
+            rm -f "$RES_DIR/drawable/ic_launcher_background.xml" \
+                  "$RES_DIR/drawable-v24/ic_launcher_foreground.xml" \
+                  "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" \
+                  "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml" \
+                  "$RES_DIR"/mipmap-*/ic_launcher*.png \
+                  "$RES_DIR"/mipmap-*/ic_launcher*.webp
+            cp -rf build-assets/android/* "$RES_DIR/"
+          elif [ -n "$SRC_SQUARE" ]; then
+            echo "Generating Android launcher icons from $SRC_SQUARE and $SRC_MASKABLE"
+            rm -f "$RES_DIR/drawable/ic_launcher_background.xml" \
+                  "$RES_DIR/drawable-v24/ic_launcher_foreground.xml" \
+                  "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" \
+                  "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml" \
+                  "$RES_DIR"/mipmap-*/ic_launcher*.png \
+                  "$RES_DIR"/mipmap-*/ic_launcher*.webp
+
+            mkdir -p "$RES_DIR/values" "$RES_DIR/mipmap-anydpi-v26"
+
+            cat > "$RES_DIR/values/ic_launcher_background.xml" << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#B0743A</color>
+          </resources>
+          EOF
+
+            cat > "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          EOF
+
+            cat > "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml" << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          EOF
+
+            if command -v convert >/dev/null 2>&1; then
+              echo "Using ImageMagick convert"
+              for spec in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
+                IFS=':' read -r density legacy_sz fg_sz <<< "$spec"
+                dir="$RES_DIR/mipmap-${density}"
+                mkdir -p "$dir"
+                convert "$SRC_SQUARE" -resize "${legacy_sz}x${legacy_sz}!" -strip "$dir/ic_launcher.png"
+                convert "$SRC_MASKABLE" -resize "${legacy_sz}x${legacy_sz}!" \
+                  \( -size "$((legacy_sz*2))x$((legacy_sz*2))" xc:black -fill white -draw "circle ${legacy_sz},${legacy_sz} ${legacy_sz},2" -resize "${legacy_sz}x${legacy_sz}!" \) \
+                  -alpha off -compose CopyOpacity -composite -strip "$dir/ic_launcher_round.png"
+                # Adaptive foreground (keep inner 66% safe zone framed cleanly)
+                inner_sz=$(( fg_sz * 84 / 100 ))
+                convert -size "${fg_sz}x${fg_sz}" "radial-gradient:#E3B474-#B0743A" \
+                  \( "$SRC_MASKABLE" -resize "${inner_sz}x${inner_sz}!" \) \
+                  -gravity center -compose Over -composite -strip "$dir/ic_launcher_foreground.png"
+              done
+            else
+              echo "ImageMagick not found; using Python Pillow"
+              python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+              python3 - "$SRC_SQUARE" "$SRC_MASKABLE" "$RES_DIR" << 'PYEOF'
+          import os, sys
+          from PIL import Image, ImageDraw
+
+          src_sq, src_mask, res_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+          sq_img = Image.open(src_sq).convert("RGBA")
+          mk_img = Image.open(src_mask).convert("RGBA")
+
+          for density, legacy_sz, fg_sz in [
+              ("mdpi", 48, 108),
+              ("hdpi", 72, 162),
+              ("xhdpi", 96, 216),
+              ("xxhdpi", 144, 324),
+              ("xxxhdpi", 192, 432),
+          ]:
+              out_dir = os.path.join(res_dir, f"mipmap-{density}")
+              os.makedirs(out_dir, exist_ok=True)
+              sq_img.resize((legacy_sz, legacy_sz), Image.LANCZOS).save(
+                  os.path.join(out_dir, "ic_launcher.png"), "PNG"
+              )
+
+              rnd = mk_img.resize((legacy_sz, legacy_sz), Image.LANCZOS)
+              mask = Image.new("L", (legacy_sz * 2, legacy_sz * 2), 0)
+              ImageDraw.Draw(mask).ellipse((2, 2, legacy_sz * 2 - 2, legacy_sz * 2 - 2), fill=255)
+              rnd.putalpha(mask.resize((legacy_sz, legacy_sz), Image.LANCZOS))
+              rnd.save(os.path.join(out_dir, "ic_launcher_round.png"), "PNG")
+
+              fg = Image.new("RGBA", (fg_sz, fg_sz), (176, 116, 58, 255))
+              inner_sz = int(fg_sz * 0.84)
+              inner = mk_img.resize((inner_sz, inner_sz), Image.LANCZOS)
+              offset = (fg_sz - inner_sz) // 2
+              fg.paste(inner, (offset, offset), inner)
+              fg.save(os.path.join(out_dir, "ic_launcher_foreground.png"), "PNG")
+          PYEOF
+            fi
+          else
+            echo "WARNING: No icon source PNG found; keeping default Android icons."
+          fi
 
       - name: Build Debug APK
         working-directory: android
