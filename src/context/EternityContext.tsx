@@ -1395,7 +1395,7 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
       const zip = new JSZip();
 
       const allKeys = await blobKeys();
-      const relevantKeys = allKeys.filter((k) => /^(audio|doc|book|img|video):/.test(k));
+      const relevantKeys = allKeys.filter((k) => /^(audio|doc|book|img|video|greeting):/.test(k));
 
       const blobManifest: EternityBackupBlobEntry[] = [];
       let totalBytes = 0;

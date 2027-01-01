@@ -14,6 +14,7 @@ import { FavoritesView } from './components/eternity/FavoritesView';
 import { AudioPlayerBar } from './components/eternity/AudioPlayerBar';
 import { BottomDockNav } from './components/eternity/BottomDockNav';
 import { UpdateModal } from './components/eternity/UpdateModal';
+import { GreetingAudioManager } from './components/eternity/GreetingAudioManager';
 import { EternityProvider, useEternity } from './context/EternityContext';
 import type { EternityTab } from './types/eternity';
 
@@ -123,6 +124,7 @@ function EternityShell() {
       </main>
 
       <AudioPlayerBar />
+      <GreetingAudioManager />
       <BottomDockNav
         activeTab={activeTab}
         onSelectTab={handleSelectTab}

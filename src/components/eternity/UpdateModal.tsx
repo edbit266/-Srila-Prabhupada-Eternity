@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Archive, Cloud, Download, Loader2, RefreshCw, Smartphone, Upload, X } from 'lucide-react';
+import { Archive, Cloud, Download, Loader2, Play, RefreshCw, RotateCcw, Smartphone, Upload, Volume2, X } from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
 import { PWAInstallButton } from '../PWAInstallButton';
 import { formatBytes, getBlobStorageStats } from '../../lib/eternityStore';
+import {
+  clearCustomGreetingFile,
+  hasCustomGreetingBlob,
+  loadGreetingSettings,
+  playGreetingOnce,
+  saveCustomGreetingFile,
+  saveGreetingSettings,
+} from '../../lib/greetingAudio';
 
 interface UpdateModalProps {
   open: boolean;
@@ -33,14 +41,24 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
   const [archiveBusy, setArchiveBusy] = useState<'idle' | 'export' | 'import'>('idle');
   const [archiveProgress, setArchiveProgress] = useState('');
   const [storageStats, setStorageStats] = useState<{ count: number; totalBytes: number } | null>(null);
+  const [greetingEnabled, setGreetingEnabled] = useState(() => loadGreetingSettings().enabled);
+  const [greetingVolume, setGreetingVolume] = useState(() => loadGreetingSettings().volume);
+  const [hasCustomGreeting, setHasCustomGreeting] = useState(false);
+  const greetingInputRef = useRef<HTMLInputElement | null>(null);
   const archiveInputRef = useRef<HTMLInputElement | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     let active = true;
+    const latest = loadGreetingSettings();
+    setGreetingEnabled(latest.enabled);
+    setGreetingVolume(latest.volume);
     void getBlobStorageStats().then((stats) => {
       if (active) setStorageStats(stats);
+    });
+    void hasCustomGreetingBlob().then((yes) => {
+      if (active) setHasCustomGreeting(yes);
     });
     return () => {
       active = false;
@@ -250,6 +268,106 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
           <p className="text-[11px] text-graphite leading-relaxed">
             Как перенести: нажмите «Скачать полную копию (ZIP)», отправьте файл на новый телефон (Telegram, Google Диск, Bluetooth или кабель), откройте это окно и нажмите «Восстановить копию».
           </p>
+        </section>
+
+        {/* Greeting Sound Settings */}
+        <section className="space-y-3 border-t border-rule pt-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <Volume2 className="w-4 h-4 text-saffron shrink-0" />
+              <h3 className="text-sm font-semibold text-ink truncate">
+                Приветствие «Нараяна, Нараяна»
+              </h3>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs text-graphite cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={greetingEnabled}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setGreetingEnabled(next);
+                  saveGreetingSettings({ enabled: next, volume: greetingVolume });
+                }}
+                className="accent-saffron w-4 h-4 cursor-pointer"
+              />
+              {greetingEnabled ? 'Вкл.' : 'Выкл.'}
+            </label>
+          </div>
+          <p className="text-xs text-graphite leading-relaxed">
+            Спокойное голосовое приветствие при открытии приложения (работает офлайн).
+            При желании можно загрузить свой любимый аудиофайл MP3/WAV с телефона.
+          </p>
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] text-graphite shrink-0">Громкость</span>
+            <input
+              type="range"
+              min={0.1}
+              max={1}
+              step={0.05}
+              value={greetingVolume}
+              onChange={(e) => {
+                const nextVol = Number(e.target.value);
+                setGreetingVolume(nextVol);
+                saveGreetingSettings({ enabled: greetingEnabled, volume: nextVol });
+              }}
+              aria-label="Громкость приветствия"
+              className="w-full accent-saffron cursor-pointer"
+            />
+            <span className="text-[11px] font-mono-tabular text-ink w-9 text-right shrink-0">
+              {Math.round(greetingVolume * 100)}%
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void playGreetingOnce(greetingVolume).then((res) => {
+                  if (!res.ok) onNotify('Не удалось воспроизвести приветствие.');
+                });
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Прослушать
+            </button>
+
+            <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-sand text-ink rounded-lg hover:bg-rule cursor-pointer">
+              <Upload className="w-3.5 h-3.5 text-saffron" />
+              {hasCustomGreeting ? 'Заменить свой звук' : 'Свой MP3 / WAV'}
+              <input
+                ref={greetingInputRef}
+                type="file"
+                accept="audio/*,.mp3,.wav,.m4a,.ogg"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!f) return;
+                  void saveCustomGreetingFile(f).then(() => {
+                    setHasCustomGreeting(true);
+                    onNotify('Свой звук приветствия сохранён офлайн!');
+                    void playGreetingOnce(greetingVolume);
+                  });
+                }}
+                className="hidden"
+              />
+            </label>
+
+            {hasCustomGreeting && (
+              <button
+                type="button"
+                onClick={() => {
+                  void clearCustomGreetingFile().then(() => {
+                    setHasCustomGreeting(false);
+                    onNotify('Возвращено встроенное приветствие «Нараяна, Нараяна».');
+                  });
+                }}
+                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-graphite hover:text-ink hover:bg-sand rounded-lg cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Встроенное
+              </button>
+            )}
+          </div>
         </section>
 
         {/* Lightweight JSON Update Section */}
