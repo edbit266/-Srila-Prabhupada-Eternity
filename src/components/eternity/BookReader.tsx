@@ -146,6 +146,7 @@ export function BookReader({
   // In-book search state
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchFilterKind, setSearchFilterKind] = useState<string>('all');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -208,6 +209,7 @@ export function BookReader({
     setChapterIdx(c);
     setPageIdx(initialPosition?.pageIdx ?? 0);
     setSearchQuery('');
+    setSearchFilterKind('all');
     setActiveMatchIdx(0);
     setTocQuery('');
     setPdfTargetPage(null);
@@ -351,7 +353,7 @@ export function BookReader({
   }, [isRawPdfView, pdfDocInstance, searchOpen, book.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Unified instant search matches (text/FB2/TXT/built-in OR live PDF pages + outline)
-  const searchMatches = useMemo<BookSearchMatch[]>(() => {
+  const rawSearchMatches = useMemo<BookSearchMatch[]>(() => {
     if (!searchQuery.trim()) return [];
     if (isRawPdfView && pdfDocInstance) {
       return searchPdfPages(
@@ -371,6 +373,11 @@ export function BookReader({
     pdfOutline,
     bookSearchIndex,
   ]);
+
+  const searchMatches = useMemo(() => {
+    if (searchFilterKind === 'all') return rawSearchMatches;
+    return rawSearchMatches.filter((m) => m.kind === searchFilterKind);
+  }, [rawSearchMatches, searchFilterKind]);
 
   const jumpTo = useCallback(
     (nextChapterIdx: number, nextPageIdx = 0) => {
@@ -823,22 +830,38 @@ export function BookReader({
             </button>
           </div>
 
-          {/* Indexing status for PDF books or quick search examples */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-graphite">
-            <span>
-              Примеры: <strong className="text-ink font-medium">15</strong> ·{' '}
-              <strong className="text-ink font-medium">стр 20</strong> ·{' '}
-              <strong className="text-ink font-medium">глава 2</strong> ·{' '}
-              <strong className="text-ink font-medium">18.66</strong> · слово
-            </span>
+          {/* Filter Pills & Indexing status */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-graphite pt-1">
+            <div className="flex flex-wrap items-center gap-1">
+              {[
+                { id: 'all', label: 'Всё' },
+                { id: 'chapter', label: 'Главы' },
+                { id: 'page', label: 'Страницы' },
+                { id: 'verse', label: 'Стихи' },
+                { id: 'text', label: 'Текст' },
+              ].map((f) => {
+                const active = searchFilterKind === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => {
+                      setSearchFilterKind(f.id);
+                      setActiveMatchIdx(0);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+                      active ? 'bg-saffron-solid text-on-accent' : 'bg-sand text-ink hover:bg-rule'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                );
+              })}
+            </div>
+
             {isRawPdfView && pdfIndexing && (
               <span className="font-mono-tabular text-saffron">
-                Индексация PDF: {pdfIndexProgress.done} / {pdfIndexProgress.total} стр.
-              </span>
-            )}
-            {isRawPdfView && pdfIndexDone && !pdfHasAnyText && (
-              <span className="text-maroon">
-                PDF без текстового слоя (скан) — работает переход по номеру страницы
+                PDF: {pdfIndexProgress.done} / {pdfIndexProgress.total} стр.
               </span>
             )}
           </div>
