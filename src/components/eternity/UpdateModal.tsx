@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react';
-import { Cloud, Download, RefreshCw, Upload, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Archive, Cloud, Download, Loader2, RefreshCw, Smartphone, Upload, X } from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
 import { PWAInstallButton } from '../PWAInstallButton';
-import type { EternityBackupPayload } from '../../types/eternity';
+import { formatBytes, getBlobStorageStats } from '../../lib/eternityStore';
 
 interface UpdateModalProps {
   open: boolean;
@@ -21,7 +21,8 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
     historyArticles,
     searchHistory,
     exportJsonBackup,
-    importJsonBackup,
+    exportFullArchive,
+    importFullArchive,
     checkForOtaUpdate,
     syncCloudSnapshot,
   } = useEternity();
@@ -29,7 +30,22 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
   const [checkingOta, setCheckingOta] = useState(false);
   const [otaStatus, setOtaStatus] = useState<'idle' | 'updated' | 'up-to-date' | 'unavailable'>('idle');
   const [syncingCloud, setSyncingCloud] = useState(false);
+  const [archiveBusy, setArchiveBusy] = useState<'idle' | 'export' | 'import'>('idle');
+  const [archiveProgress, setArchiveProgress] = useState('');
+  const [storageStats, setStorageStats] = useState<{ count: number; totalBytes: number } | null>(null);
+  const archiveInputRef = useRef<HTMLInputElement | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void getBlobStorageStats().then((stats) => {
+      if (active) setStorageStats(stats);
+    });
+    return () => {
+      active = false;
+    };
+  }, [open, audioItems.length, documents.length, images.length, books.length]);
 
   if (!open) return null;
 
@@ -50,21 +66,53 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
     }
   };
 
-  const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleExportFullArchive = async () => {
+    if (archiveBusy !== 'idle') return;
+    setArchiveBusy('export');
+    setArchiveProgress('Подготовка архива…');
+    try {
+      const { filesCount, totalBytes } = await exportFullArchive((label) => {
+        setArchiveProgress(label);
+      });
+      const sizeLabel = totalBytes > 0 ? ` (${formatBytes(totalBytes)})` : '';
+      onNotify(
+        filesCount > 0
+          ? `Полная копия сохранена: ${filesCount} файлов${sizeLabel} + вся библиотека.`
+          : 'Полная копия сохранена (все книги, мантры, избранное и настройки).'
+      );
+    } catch {
+      onNotify('Не удалось создать полную копию архива.');
+    } finally {
+      setArchiveBusy('idle');
+      setArchiveProgress('');
+    }
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setArchiveBusy('import');
+    setArchiveProgress('Чтение файла…');
     try {
-      const raw = await file.text();
-      const parsed = JSON.parse(raw) as EternityBackupPayload;
-      if (!parsed || typeof parsed !== 'object' || parsed.app !== 'srila-prabhupada-eternity') {
-        onNotify('Неверный формат JSON-файла обновления.');
-        return;
+      const { added, filesRestored } = await importFullArchive(file, (label) => {
+        setArchiveProgress(label);
+      });
+      const updatedStats = await getBlobStorageStats();
+      setStorageStats(updatedStats);
+      if (filesRestored > 0) {
+        onNotify(
+          `Перенесено успешно: ${filesRestored} файлов (MP3/книги/документы/фото), новых записей: ${added}.`
+        );
+      } else {
+        onNotify(`Копия восстановлена (добавлено новых записей: ${added}).`);
       }
-      const { added } = await importJsonBackup(parsed);
-      onNotify(`Обновление из JSON применено (добавлено новых записей: ${added}).`);
-    } catch {
-      onNotify('Не удалось прочитать JSON-файл.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не удалось прочитать файл резервной копии.';
+      onNotify(msg);
     } finally {
+      setArchiveBusy('idle');
+      setArchiveProgress('');
+      if (archiveInputRef.current) archiveInputRef.current.value = '';
       if (jsonInputRef.current) jsonInputRef.current.value = '';
     }
   };
@@ -85,83 +133,179 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Обновление и данные"
+      aria-label="Перенос файлов и обновления"
     >
-      <div className="w-full max-w-lg rounded-xl bg-sheet border border-rule p-6 shadow-2xl space-y-6 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-start justify-between gap-3 border-b border-rule pb-4">
-          <div>
-            <p className="text-xs uppercase tracking-[0.14em] text-saffron font-medium">
-              Офлайн и обновления
+      <div className="w-full max-w-lg rounded-2xl bg-sheet border border-rule p-4 sm:p-6 shadow-2xl space-y-5 max-h-[90dvh] overflow-y-auto">
+        <div className="flex items-start justify-between gap-3 border-b border-rule pb-3.5">
+          <div className="min-w-0">
+            <p className="text-[11px] uppercase tracking-[0.14em] text-saffron font-medium">
+              Офлайн, перенос и обновления
             </p>
-            <h2 className="font-display text-3xl font-semibold text-ink mt-0.5">
-              Обновление по воздуху и JSON
+            <h2 className="font-display text-2xl sm:text-3xl font-semibold text-ink mt-0.5 leading-tight">
+              Резервная копия и перенос
             </h2>
           </div>
           <button
             type="button"
             aria-label="Закрыть окно"
             onClick={onClose}
-            className="w-9 h-9 rounded-lg inline-flex items-center justify-center text-graphite hover:bg-sand cursor-pointer"
+            className="w-9 h-9 rounded-lg inline-flex items-center justify-center text-graphite hover:bg-sand cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Summary Counters */}
-        <dl className="grid grid-cols-3 gap-4 border-b border-rule pb-5 text-center">
+        <dl className="grid grid-cols-3 gap-3 border-b border-rule pb-4 text-center">
           <div>
-            <dt className="text-xs text-graphite">Книг</dt>
-            <dd className="font-display text-2xl font-semibold text-ink font-mono-tabular">{books.length}</dd>
+            <dt className="text-[11px] text-graphite">Книг</dt>
+            <dd className="font-display text-xl sm:text-2xl font-semibold text-ink font-mono-tabular">{books.length}</dd>
           </div>
           <div>
-            <dt className="text-xs text-graphite">Аудио</dt>
-            <dd className="font-display text-2xl font-semibold text-ink font-mono-tabular">{audioItems.length}</dd>
+            <dt className="text-[11px] text-graphite">Аудио</dt>
+            <dd className="font-display text-xl sm:text-2xl font-semibold text-ink font-mono-tabular">{audioItems.length}</dd>
           </div>
           <div>
-            <dt className="text-xs text-graphite">Документов</dt>
-            <dd className="font-display text-2xl font-semibold text-ink font-mono-tabular">{documents.length}</dd>
+            <dt className="text-[11px] text-graphite">Документов</dt>
+            <dd className="font-display text-xl sm:text-2xl font-semibold text-ink font-mono-tabular">{documents.length}</dd>
           </div>
           <div>
-            <dt className="text-xs text-graphite">Лакшми-текстов</dt>
-            <dd className="font-display text-2xl font-semibold text-ink font-mono-tabular">{lakshmiTexts.length}</dd>
+            <dt className="text-[11px] text-graphite">Мантр</dt>
+            <dd className="font-display text-xl sm:text-2xl font-semibold text-ink font-mono-tabular">{lakshmiTexts.length}</dd>
           </div>
           <div>
-            <dt className="text-xs text-graphite">Картинок</dt>
-            <dd className="font-display text-2xl font-semibold text-ink font-mono-tabular">{images.length}</dd>
+            <dt className="text-[11px] text-graphite">Картинок</dt>
+            <dd className="font-display text-xl sm:text-2xl font-semibold text-ink font-mono-tabular">{images.length}</dd>
           </div>
           <div>
-            <dt className="text-xs text-graphite">Истории / поисков</dt>
-            <dd className="font-display text-2xl font-semibold text-ink font-mono-tabular">
+            <dt className="text-[11px] text-graphite">Истории / поисков</dt>
+            <dd className="font-display text-xl sm:text-2xl font-semibold text-ink font-mono-tabular">
               {historyArticles.length} / {searchHistory.length}
             </dd>
           </div>
         </dl>
 
-        {/* OTA Section */}
-        <section className="space-y-3">
-          <h3 className="text-sm font-semibold text-ink">1. Обновление приложения по воздуху</h3>
+        {/* FULL OFFLINE ARCHIVE (ZIP with ALL MP3, PDF, DOC, Books, Photos) */}
+        <section className="space-y-3 rounded-xl bg-saffron/8 border border-saffron/30 p-3.5 sm:p-4">
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-saffron-solid text-on-accent flex items-center justify-center shrink-0 mt-0.5">
+              <Smartphone className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-ink leading-snug">
+                1. Перенос на другое устройство (ВСЕ файлы)
+              </h3>
+              <p className="text-xs text-graphite leading-relaxed mt-1">
+                Сохраняет в один архив <span className="font-medium text-ink">.ZIP</span> абсолютно всё, что вы добавили:
+                <span className="font-medium text-ink"> MP3-песни и аудио, PDF/DOC-документы, книги, картинки, мантры, избранное и закладки</span>.
+              </p>
+              {storageStats && (
+                <p className="text-[11px] text-saffron font-medium mt-1.5">
+                  {storageStats.count > 0
+                    ? `Сохранённых файлов на этом устройстве: ${storageStats.count} (${formatBytes(storageStats.totalBytes)})`
+                    : 'Локальных загруженных файлов пока нет — сохранятся ваши тексты, мантры и избранное.'}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              disabled={archiveBusy !== 'idle'}
+              onClick={() => void handleExportFullArchive()}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover disabled:opacity-60 cursor-pointer flex-1 min-w-[200px]"
+            >
+              {archiveBusy === 'export' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Archive className="w-3.5 h-3.5" />
+              )}
+              {archiveBusy === 'export' ? archiveProgress || 'Сохранение…' : 'Скачать полную копию (ZIP)'}
+            </button>
+
+            <label
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold bg-sheet border border-saffron/40 text-ink rounded-lg hover:bg-sand cursor-pointer flex-1 min-w-[200px] ${
+                archiveBusy !== 'idle' ? 'opacity-60 pointer-events-none' : ''
+              }`}
+            >
+              {archiveBusy === 'import' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-saffron" />
+              ) : (
+                <Upload className="w-3.5 h-3.5 text-saffron" />
+              )}
+              {archiveBusy === 'import' ? archiveProgress || 'Восстановление…' : 'Восстановить копию (ZIP / JSON)'}
+              <input
+                ref={archiveInputRef}
+                type="file"
+                accept=".zip,.json,application/zip,application/x-zip-compressed,application/json"
+                onChange={(e) => void handleImportFile(e)}
+                className="hidden"
+              />
+            </label>
+          </div>
+          <p className="text-[11px] text-graphite leading-relaxed">
+            Как перенести: нажмите «Скачать полную копию (ZIP)», отправьте файл на новый телефон (Telegram, Google Диск, Bluetooth или кабель), откройте это окно и нажмите «Восстановить копию».
+          </p>
+        </section>
+
+        {/* Lightweight JSON Update Section */}
+        <section className="space-y-2.5 border-t border-rule pt-4">
+          <h3 className="text-sm font-semibold text-ink">2. Лёгкая копия (только тексты и ссылки, JSON)</h3>
           <p className="text-xs text-graphite leading-relaxed">
-            Проверяет новую версию интерфейса и офлайн-кэша Service Worker. Все ваши локальные книги,
-            MP3, документы и история поисков остаются нетронутыми.
+            Компактный файл без самих MP3 и PDF — удобно для быстрого обмена подборками мантр, закладок и ссылок.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                exportJsonBackup();
+                onNotify('JSON-файл резервной копии сохранён.');
+              }}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-sand text-ink rounded-lg hover:bg-rule cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-saffron" />
+              Экспорт в JSON
+            </button>
+
+            <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-sand text-ink rounded-lg hover:bg-rule cursor-pointer">
+              <Upload className="w-3.5 h-3.5 text-saffron" />
+              Загрузить JSON
+              <input
+                ref={jsonInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={(e) => void handleImportFile(e)}
+                className="hidden"
+              />
+            </label>
+          </div>
+        </section>
+
+        {/* OTA Section */}
+        <section className="space-y-2.5 border-t border-rule pt-4">
+          <h3 className="text-sm font-semibold text-ink">3. Обновление приложения по воздуху</h3>
+          <p className="text-xs text-graphite leading-relaxed">
+            Проверяет новую версию интерфейса. Все ваши локальные книги, MP3, документы и история поисков остаются нетронутыми.
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={checkingOta}
               onClick={() => void handleOtaCheck()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover disabled:opacity-60 cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-sand text-ink rounded-lg hover:bg-rule disabled:opacity-60 cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${checkingOta ? 'animate-spin' : ''}`} />
-              {checkingOta ? 'Проверка…' : 'Проверить обновление по воздуху'}
+              <RefreshCw className={`w-3.5 h-3.5 text-saffron ${checkingOta ? 'animate-spin' : ''}`} />
+              {checkingOta ? 'Проверка…' : 'Проверить обновление'}
             </button>
             {otaStatus === 'updated' && (
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="px-4 py-2 text-xs font-medium bg-teal-solid text-on-accent rounded-lg hover:opacity-90 cursor-pointer"
+                className="px-3.5 py-2 text-xs font-medium bg-teal-solid text-on-accent rounded-lg hover:opacity-90 cursor-pointer"
               >
                 Перезагрузить сейчас
               </button>
@@ -172,52 +316,18 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
           )}
         </section>
 
-        {/* JSON Update Section */}
-        <section className="space-y-3 border-t border-rule pt-5">
-          <h3 className="text-sm font-semibold text-ink">2. Обновление и резервная копия в JSON</h3>
-          <p className="text-xs text-graphite leading-relaxed">
-            Выгрузите свои книги, тексты, статьи, закладки и историю поисков в JSON-файл или загрузите
-            файл обновления, чтобы аккуратно объединить новые материалы.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                exportJsonBackup();
-                onNotify('JSON-файл резервной копии сохранён.');
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-sand text-ink rounded-lg hover:bg-rule cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5 text-saffron" />
-              Экспорт в JSON
-            </button>
-
-            <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-sand text-ink rounded-lg hover:bg-rule cursor-pointer">
-              <Upload className="w-3.5 h-3.5 text-saffron" />
-              Загрузить JSON-обновление
-              <input
-                ref={jsonInputRef}
-                type="file"
-                accept=".json,application/json"
-                onChange={(e) => void handleImportJson(e)}
-                className="hidden"
-              />
-            </label>
-          </div>
-        </section>
-
         {/* Cloud sync (if signed in) */}
         {user && (
-          <section className="space-y-3 border-t border-rule pt-5">
-            <h3 className="text-sm font-semibold text-ink">3. Облачный индекс ({user.email})</h3>
+          <section className="space-y-2.5 border-t border-rule pt-4">
+            <h3 className="text-sm font-semibold text-ink">4. Облачный индекс ({user.email})</h3>
             <p className="text-xs text-graphite leading-relaxed">
-              Сохраняет компактную резервную копию закладок, прогресса чтения и последних поисковых запросов в вашем аккаунте.
+              Сохраняет лёгкий индекс закладок, прогресса чтения и поисков в аккаунте. Сами MP3 и PDF-файлы переносите через кнопку «Полная копия (ZIP)».
             </p>
             <button
               type="button"
               disabled={syncingCloud}
               onClick={() => void handleCloudSync()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-teal-solid text-on-accent rounded-lg hover:opacity-90 disabled:opacity-60 cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-teal-solid text-on-accent rounded-lg hover:opacity-90 disabled:opacity-60 cursor-pointer"
             >
               <Cloud className="w-3.5 h-3.5" />
               {syncingCloud ? 'Синхронизация…' : 'Синхронизировать сейчас'}

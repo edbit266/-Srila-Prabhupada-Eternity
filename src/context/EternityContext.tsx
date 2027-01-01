@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, googleProvider, testConnection } from '../lib/firebase';
-import { blobDelete, blobGet, blobSet, kvGet, kvSet } from '../lib/eternityStore';
+import { blobDelete, blobGet, blobKeys, blobSet, kvGet, kvSet } from '../lib/eternityStore';
 import { BUILTIN_BOOKS } from '../data/eternityBooks';
 import { BUILTIN_AUDIO_ITEMS } from '../data/eternityAudio';
 import { BUILTIN_LAKSHMI_TEXTS } from '../data/lakshmiNarayana';
@@ -11,6 +11,7 @@ import type {
   AudioSection,
   DocumentItem,
   EternityAudioItem,
+  EternityBackupBlobEntry,
   EternityBackupPayload,
   EternityBookVolume,
   GalleryImageItem,
@@ -150,10 +151,18 @@ interface EternityContextValue {
   deleteSearchEntry: (id: string) => Promise<void>;
   clearSearchHistory: () => Promise<void>;
 
-  // Updates (OTA & JSON)
+  // Updates (OTA, JSON & Full Offline ZIP Archive)
   buildBackupPayload: () => EternityBackupPayload;
   exportJsonBackup: () => void;
-  importJsonBackup: (payload: EternityBackupPayload) => Promise<{ added: number }>;
+  importJsonBackup: (
+    payload: EternityBackupPayload,
+    restoredBlobKeys?: Set<string>
+  ) => Promise<{ added: number }>;
+  exportFullArchive: (onProgress?: (label: string) => void) => Promise<{ filesCount: number; totalBytes: number }>;
+  importFullArchive: (
+    file: File,
+    onProgress?: (label: string) => void
+  ) => Promise<{ added: number; filesRestored: number }>;
   checkForOtaUpdate: () => Promise<'updated' | 'up-to-date' | 'unavailable'>;
   syncCloudSnapshot: () => Promise<boolean>;
 }
@@ -756,11 +765,11 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  // Backup / JSON Update
+  // Backup / JSON Update & Full Offline ZIP Archive
   const buildBackupPayload = useCallback((): EternityBackupPayload => {
     return {
       app: 'srila-prabhupada-eternity',
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       userBooks,
       userAudioMeta: userAudio.map((a) => ({ ...a, hasLocalBlob: false })),
@@ -771,8 +780,20 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
       searchHistory,
       bookmarks,
       readingProgress,
+      readingPositions,
     };
-  }, [userBooks, userAudio, userLakshmiTexts, documents, userImages, userHistory, searchHistory, bookmarks, readingProgress]);
+  }, [
+    userBooks,
+    userAudio,
+    userLakshmiTexts,
+    documents,
+    userImages,
+    userHistory,
+    searchHistory,
+    bookmarks,
+    readingProgress,
+    readingPositions,
+  ]);
 
   const exportJsonBackup = useCallback(() => {
     const payload = buildBackupPayload();
@@ -787,72 +808,291 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
     URL.revokeObjectURL(url);
   }, [buildBackupPayload]);
 
-  const importJsonBackup = useCallback(async (payload: EternityBackupPayload): Promise<{ added: number }> => {
-    let added = 0;
-    const mergeById = <T extends { id: string }>(current: T[], incoming?: T[]): T[] => {
-      if (!Array.isArray(incoming) || incoming.length === 0) return current;
-      const map = new Map<string, T>();
-      for (const item of current) map.set(item.id, item);
-      for (const item of incoming) {
-        if (item && typeof item.id === 'string') {
-          if (!map.has(item.id)) added += 1;
-          map.set(item.id, item);
-        }
-      }
-      return Array.from(map.values());
-    };
+  const importJsonBackup = useCallback(
+    async (
+      payload: EternityBackupPayload,
+      restoredBlobKeys?: Set<string>
+    ): Promise<{ added: number }> => {
+      let added = 0;
+      const hasBlob = (key: string) => Boolean(restoredBlobKeys && restoredBlobKeys.has(key));
 
-    if (Array.isArray(payload.userBooks)) {
-      setUserBooks((prev) => {
-        const next = mergeById(prev, payload.userBooks);
-        void kvSet(K_USER_BOOKS, next);
-        return next;
+      const mergeById = <T extends { id: string }>(current: T[], incoming?: T[]): T[] => {
+        if (!Array.isArray(incoming) || incoming.length === 0) return current;
+        const map = new Map<string, T>();
+        for (const item of current) map.set(item.id, item);
+        for (const item of incoming) {
+          if (item && typeof item.id === 'string') {
+            if (!map.has(item.id)) added += 1;
+            map.set(item.id, item);
+          }
+        }
+        return Array.from(map.values());
+      };
+
+      if (Array.isArray(payload.userBooks)) {
+        setUserBooks((prev) => {
+          const normalized = payload.userBooks.map((b) => {
+            const existing = prev.find((p) => p.id === b.id);
+            const hasLocal = hasBlob(`book:${b.id}`) || Boolean(existing?.hasLocalBlob);
+            return b.fileFormat === 'pdf' ? { ...b, hasLocalBlob: hasLocal } : b;
+          });
+          const next = mergeById(prev, normalized);
+          void kvSet(K_USER_BOOKS, next);
+          return next;
+        });
+      }
+
+      if (Array.isArray(payload.userAudioMeta)) {
+        setUserAudio((prev) => {
+          const incomingFiltered = payload.userAudioMeta
+            .map((a) => {
+              const existing = prev.find((p) => p.id === a.id);
+              const localAvailable = hasBlob(`audio:${a.id}`) || Boolean(existing?.hasLocalBlob);
+              return { ...a, hasLocalBlob: localAvailable };
+            })
+            .filter((a) => Boolean(a.hasLocalBlob || a.audioUrl || a.sourcePageUrl));
+          const next = mergeById(prev, incomingFiltered);
+          void kvSet(K_USER_AUDIO, next);
+          return next;
+        });
+      }
+
+      if (Array.isArray(payload.userDocumentsMeta)) {
+        setDocuments((prev) => {
+          const incomingFiltered = payload.userDocumentsMeta
+            .map((d) => {
+              const existing = prev.find((p) => p.id === d.id);
+              const localAvailable = hasBlob(`doc:${d.id}`) || Boolean(existing?.hasLocalBlob);
+              return { ...d, hasLocalBlob: localAvailable };
+            })
+            .filter((d) => Boolean(d.hasLocalBlob || d.extractedText));
+          const next = mergeById(prev, incomingFiltered);
+          void kvSet(K_DOCS, next);
+          return next;
+        });
+      }
+
+      if (Array.isArray(payload.userImagesMeta)) {
+        setUserImages((prev) => {
+          const incomingFiltered = payload.userImagesMeta
+            .map((im) => {
+              const existing = prev.find((p) => p.id === im.id);
+              const localAvailable = hasBlob(`img:${im.id}`) || Boolean(existing?.hasLocalBlob);
+              return { ...im, hasLocalBlob: localAvailable };
+            })
+            .filter((im) => Boolean(im.hasLocalBlob || im.srcUrl));
+          const next = mergeById(prev, incomingFiltered);
+          void kvSet(K_USER_IMAGES, next);
+          return next;
+        });
+      }
+
+      if (Array.isArray(payload.userLakshmiTexts)) {
+        setUserLakshmiTexts((prev) => {
+          const next = mergeById(prev, payload.userLakshmiTexts);
+          void kvSet(K_USER_LAKSHMI, next);
+          return next;
+        });
+      }
+
+      if (Array.isArray(payload.userHistoryArticles)) {
+        setUserHistory((prev) => {
+          const next = mergeById(prev, payload.userHistoryArticles);
+          void kvSet(K_USER_HISTORY, next);
+          return next;
+        });
+      }
+
+      if (Array.isArray(payload.searchHistory)) {
+        setSearchHistory((prev) => {
+          const next = mergeById(prev, payload.searchHistory)
+            .sort((a, b) => b.timestampMs - a.timestampMs)
+            .slice(0, 120);
+          void kvSet(K_SEARCH_HISTORY, next);
+          return next;
+        });
+      }
+
+      if (Array.isArray(payload.bookmarks)) {
+        setBookmarks((prev) => {
+          const next = Array.from(new Set([...prev, ...payload.bookmarks]));
+          void kvSet(K_BOOKMARKS, next);
+          return next;
+        });
+      }
+
+      if (payload.readingProgress && typeof payload.readingProgress === 'object') {
+        setReadingProgress((prev) => {
+          const next = { ...prev, ...payload.readingProgress };
+          void kvSet(K_PROGRESS, next);
+          return next;
+        });
+      }
+
+      if (payload.readingPositions && typeof payload.readingPositions === 'object') {
+        setReadingPositions((prev) => {
+          const next = { ...prev, ...payload.readingPositions };
+          void kvSet(K_POSITIONS, next);
+          return next;
+        });
+      }
+
+      return { added };
+    },
+    []
+  );
+
+  const exportFullArchive = useCallback(
+    async (onProgress?: (label: string) => void): Promise<{ filesCount: number; totalBytes: number }> => {
+      onProgress?.('Подготовка архива…');
+      const { default: JSZip } = await import('jszip');
+      const zip = new JSZip();
+
+      const allKeys = await blobKeys();
+      const relevantKeys = allKeys.filter((k) => /^(audio|doc|book|img):/.test(k));
+
+      const blobManifest: EternityBackupBlobEntry[] = [];
+      let totalBytes = 0;
+
+      for (let i = 0; i < relevantKeys.length; i += 1) {
+        const key = relevantKeys[i];
+        onProgress?.(`Упаковка файлов: ${i + 1} из ${relevantKeys.length}…`);
+        const blob = await blobGet(key);
+        if (!blob) continue;
+
+        const safeName = key.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const entryPath = `files/${safeName}`;
+        // Store binary media without re-compression so export is fast & light on Android
+        zip.file(entryPath, blob, { compression: 'STORE' });
+        blobManifest.push({
+          key,
+          entryPath,
+          mimeType: blob.type || 'application/octet-stream',
+          sizeBytes: blob.size,
+        });
+        totalBytes += blob.size;
+      }
+
+      const exportedKeySet = new Set(blobManifest.map((b) => b.key));
+      const payload: EternityBackupPayload = {
+        app: 'srila-prabhupada-eternity',
+        version: 2,
+        exportedAt: new Date().toISOString(),
+        userBooks: userBooks.map((b) => ({
+          ...b,
+          hasLocalBlob: b.fileFormat === 'pdf' ? exportedKeySet.has(`book:${b.id}`) : b.hasLocalBlob,
+        })),
+        userAudioMeta: userAudio.map((a) => ({
+          ...a,
+          hasLocalBlob: exportedKeySet.has(`audio:${a.id}`),
+        })),
+        userLakshmiTexts,
+        userDocumentsMeta: documents.map((d) => ({
+          ...d,
+          hasLocalBlob: exportedKeySet.has(`doc:${d.id}`),
+        })),
+        userImagesMeta: userImages.map((im) => ({
+          ...im,
+          hasLocalBlob: exportedKeySet.has(`img:${im.id}`),
+        })),
+        userHistoryArticles: userHistory,
+        searchHistory,
+        bookmarks,
+        readingProgress,
+        readingPositions,
+        blobManifest,
+      };
+
+      zip.file('eternity-backup.json', JSON.stringify(payload, null, 2), { compression: 'DEFLATE' });
+
+      onProgress?.('Сохранение ZIP-файла…');
+      const archiveBlob = await zip.generateAsync({
+        type: 'blob',
+        compression: 'STORE',
       });
-    }
-    if (Array.isArray(payload.userAudioMeta)) {
-      setUserAudio((prev) => {
-        const next = mergeById(prev, payload.userAudioMeta.filter((a) => Boolean(a.audioUrl || a.sourcePageUrl)));
-        void kvSet(K_USER_AUDIO, next);
-        return next;
-      });
-    }
-    if (Array.isArray(payload.userLakshmiTexts)) {
-      setUserLakshmiTexts((prev) => {
-        const next = mergeById(prev, payload.userLakshmiTexts);
-        void kvSet(K_USER_LAKSHMI, next);
-        return next;
-      });
-    }
-    if (Array.isArray(payload.userHistoryArticles)) {
-      setUserHistory((prev) => {
-        const next = mergeById(prev, payload.userHistoryArticles);
-        void kvSet(K_USER_HISTORY, next);
-        return next;
-      });
-    }
-    if (Array.isArray(payload.searchHistory)) {
-      setSearchHistory((prev) => {
-        const next = mergeById(prev, payload.searchHistory).sort((a, b) => b.timestampMs - a.timestampMs).slice(0, 120);
-        void kvSet(K_SEARCH_HISTORY, next);
-        return next;
-      });
-    }
-    if (Array.isArray(payload.bookmarks)) {
-      setBookmarks((prev) => {
-        const next = Array.from(new Set([...prev, ...payload.bookmarks]));
-        void kvSet(K_BOOKMARKS, next);
-        return next;
-      });
-    }
-    if (payload.readingProgress && typeof payload.readingProgress === 'object') {
-      setReadingProgress((prev) => {
-        const next = { ...prev, ...payload.readingProgress };
-        void kvSet(K_PROGRESS, next);
-        return next;
-      });
-    }
-    return { added };
-  }, []);
+
+      const url = URL.createObjectURL(archiveBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `srila-prabhupada-eternity-full-${new Date().toISOString().slice(0, 10)}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+      return { filesCount: blobManifest.length, totalBytes };
+    },
+    [
+      userBooks,
+      userAudio,
+      userLakshmiTexts,
+      documents,
+      userImages,
+      userHistory,
+      searchHistory,
+      bookmarks,
+      readingProgress,
+      readingPositions,
+    ]
+  );
+
+  const importFullArchive = useCallback(
+    async (
+      file: File,
+      onProgress?: (label: string) => void
+    ): Promise<{ added: number; filesRestored: number }> => {
+      const lower = file.name.toLowerCase();
+
+      // Support legacy JSON backups seamlessly
+      if (lower.endsWith('.json') || file.type === 'application/json') {
+        onProgress?.('Чтение JSON-файла…');
+        const raw = await file.text();
+        const parsed = JSON.parse(raw) as EternityBackupPayload;
+        if (!parsed || typeof parsed !== 'object' || parsed.app !== 'srila-prabhupada-eternity') {
+          throw new Error('Неверный формат файла резервной копии.');
+        }
+        const { added } = await importJsonBackup(parsed);
+        return { added, filesRestored: 0 };
+      }
+
+      // Full ZIP archive with all MP3, PDF, DOC, books, and images
+      onProgress?.('Открытие ZIP-архива…');
+      const { default: JSZip } = await import('jszip');
+      const zip = await JSZip.loadAsync(file);
+      const metaEntry = zip.file('eternity-backup.json');
+      if (!metaEntry) {
+        throw new Error('В архиве не найден файл данных eternity-backup.json.');
+      }
+
+      const rawMeta = await metaEntry.async('text');
+      const parsed = JSON.parse(rawMeta) as EternityBackupPayload;
+      if (!parsed || typeof parsed !== 'object' || parsed.app !== 'srila-prabhupada-eternity') {
+        throw new Error('Неверный формат резервной копии в архиве.');
+      }
+
+      const restoredKeys = new Set<string>();
+      const manifest = Array.isArray(parsed.blobManifest) ? parsed.blobManifest : [];
+
+      for (let i = 0; i < manifest.length; i += 1) {
+        const entry = manifest[i];
+        onProgress?.(`Восстановление файлов: ${i + 1} из ${manifest.length}…`);
+        const zipFile = zip.file(entry.entryPath);
+        if (!zipFile) continue;
+
+        const arrayBuffer = await zipFile.async('arraybuffer');
+        const typedBlob = new Blob([arrayBuffer], {
+          type: entry.mimeType || 'application/octet-stream',
+        });
+        await blobSet(entry.key, typedBlob);
+        restoredKeys.add(entry.key);
+      }
+
+      onProgress?.('Объединение библиотеки и избранного…');
+      const { added } = await importJsonBackup(parsed, restoredKeys);
+      return { added, filesRestored: restoredKeys.size };
+    },
+    [importJsonBackup]
+  );
 
   const checkForOtaUpdate = useCallback(async (): Promise<'updated' | 'up-to-date' | 'unavailable'> => {
     if (!('serviceWorker' in navigator)) return 'unavailable';
@@ -962,6 +1202,8 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         buildBackupPayload,
         exportJsonBackup,
         importJsonBackup,
+        exportFullArchive,
+        importFullArchive,
         checkForOtaUpdate,
         syncCloudSnapshot,
       }}

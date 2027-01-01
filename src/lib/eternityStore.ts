@@ -86,6 +86,38 @@ export async function blobDelete(key: string): Promise<void> {
   }
 }
 
+export async function blobKeys(): Promise<string[]> {
+  try {
+    const db = await openEternityDb();
+    return await new Promise<string[]>((resolve, reject) => {
+      const tx = db.transaction(BLOB_STORE, 'readonly');
+      const req = tx.objectStore(BLOB_STORE).getAllKeys();
+      req.onsuccess = () => resolve((req.result as IDBValidKey[]).map(String));
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function getBlobStorageStats(): Promise<{ count: number; totalBytes: number }> {
+  try {
+    const keys = await blobKeys();
+    let totalBytes = 0;
+    let count = 0;
+    for (const key of keys) {
+      const blob = await blobGet(key);
+      if (blob) {
+        count += 1;
+        totalBytes += blob.size;
+      }
+    }
+    return { count, totalBytes };
+  } catch {
+    return { count: 0, totalBytes: 0 };
+  }
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} Б`;
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} КБ`;

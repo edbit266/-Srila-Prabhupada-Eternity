@@ -159,6 +159,13 @@ export interface UnifiedSearchHit {
   targetId: string;
 }
 
+export interface EternityBackupBlobEntry {
+  key: string;
+  entryPath: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
 export interface EternityBackupPayload {
   app: 'srila-prabhupada-eternity';
   version: number;
@@ -172,4 +179,6 @@ export interface EternityBackupPayload {
   searchHistory: SavedSearchEntry[];
   bookmarks: string[];
   readingProgress: Record<string, number>;
+  readingPositions?: Record<string, ReadingPosition>;
+  blobManifest?: EternityBackupBlobEntry[];
 }

@@ -40,6 +40,19 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Apply Srila Prabhupada app launcher icons
+        run: |
+          RES_DIR="android/app/src/main/res"
+          # Remove default Capacitor blue-X vector drawables so our custom portrait is used
+          rm -f "$RES_DIR/drawable/ic_launcher_background.xml"
+          rm -f "$RES_DIR/drawable-v24/ic_launcher_foreground.xml"
+          rm -f "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml"
+          rm -f "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml"
+          rm -f "$RES_DIR"/mipmap-*/ic_launcher*.png
+          rm -f "$RES_DIR"/mipmap-*/ic_launcher*.webp
+          # Copy generated Srila Prabhupada launcher icons for all densities + adaptive XMLs
+          cp -rf build-assets/android/* "$RES_DIR/"
+
       - name: Build Debug APK
         working-directory: android
         run: |
