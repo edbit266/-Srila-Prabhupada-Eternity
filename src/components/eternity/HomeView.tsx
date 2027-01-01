@@ -96,11 +96,11 @@ export function HomeView({ onSelectTab, onOpenBhagavadGita }: HomeViewProps) {
             </svg>
             <span className="h-px w-12 sm:w-24 bg-gradient-to-l from-transparent to-saffron/55" />
           </div>
-          <p className="font-display text-xl sm:text-3xl font-semibold tracking-wide text-saffron leading-snug">
-            Харе Кришна Харе Кришна Кришна Кришна Харе Харе
+          <p className="font-display text-[17px] min-[400px]:text-xl sm:text-3xl font-semibold tracking-wide text-saffron leading-snug px-1">
+            Харе Кришна Харе Кришна<br className="sm:hidden" /> Кришна Кришна Харе Харе
           </p>
-          <p className="font-display text-xl sm:text-3xl font-semibold tracking-wide text-saffron leading-snug">
-            Харе Рама Харе Рама Рама Рама Харе Харе
+          <p className="font-display text-[17px] min-[400px]:text-xl sm:text-3xl font-semibold tracking-wide text-saffron leading-snug px-1">
+            Харе Рама Харе Рама<br className="sm:hidden" /> Рама Рама Харе Харе
           </p>
           <div className="flex items-center justify-center gap-2 text-saffron/55 pt-1" aria-hidden="true">
             <span className="h-px w-10 sm:w-20 bg-gradient-to-r from-transparent to-saffron/45" />
@@ -109,8 +109,8 @@ export function HomeView({ onSelectTab, onOpenBhagavadGita }: HomeViewProps) {
           </div>
         </div>
 
-        <div className="relative rounded-2xl overflow-hidden border border-rule bg-sand shadow-sm">
-          <div className="aspect-[16/9] max-h-[46vh] sm:max-h-[50vh] w-full overflow-hidden">
+        <div className="relative rounded-2xl overflow-hidden border border-rule bg-sheet shadow-sm">
+          <div className="aspect-[16/10] sm:aspect-[16/9] sm:max-h-[50vh] w-full overflow-hidden bg-sand">
             {!imgFailed ? (
               <img
                 src="/src/assets/images/prabhupada_meadow_welcome_1798741499233.jpg"
@@ -120,30 +120,30 @@ export function HomeView({ onSelectTab, onOpenBhagavadGita }: HomeViewProps) {
                 className="w-full h-full object-cover object-[center_35%]"
               />
             ) : (
-              <div className="w-full h-full flex items-center justify-center bg-sand text-saffron font-display text-3xl">
+              <div className="w-full h-full flex items-center justify-center bg-sand text-saffron font-display text-2xl sm:text-3xl p-4 text-center">
                 Шрила Прабхупада Вечность
               </div>
             )}
           </div>
 
-          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-5 sm:px-8 pt-14 pb-5 sm:pb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-            <div className="space-y-1">
-              <p className="text-[11px] uppercase tracking-[0.2em] text-amber-200/95 font-medium">
+          <div className="p-4 sm:p-0 sm:absolute sm:inset-x-0 sm:bottom-0 sm:bg-gradient-to-t sm:from-black/82 sm:via-black/45 sm:to-transparent sm:px-8 sm:pt-14 sm:pb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <p className="text-[11px] uppercase tracking-[0.16em] sm:tracking-[0.2em] text-maroon sm:text-amber-200/95 font-medium">
                 1896–1977 · Офлайн-библиотека и архив
               </p>
-              <h1 className="font-display text-3xl sm:text-5xl font-semibold text-[#FBF8F1] leading-none tracking-tight">
+              <h1 className="font-display text-2xl sm:text-5xl font-semibold text-ink sm:text-[#FBF8F1] leading-tight sm:leading-none tracking-tight">
                 Шрила Прабхупада Вечность
               </h1>
-              <p className="text-xs sm:text-sm text-[#EFE7DA] max-w-xl leading-snug pt-0.5">
+              <p className="text-xs sm:text-sm text-graphite sm:text-[#EFE7DA] max-w-xl leading-snug pt-0.5">
                 Книги, лекции, киртаны, священные мантры, документы, галерея и история ИСККОН — бережно собраны по разделам.
               </p>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={onOpenBhagavadGita}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#A44B20] hover:bg-[#8E3F19] text-[#FBF8F1] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 sm:px-4 py-2 text-xs font-medium bg-[#A44B20] hover:bg-[#8E3F19] text-[#FBF8F1] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
               >
                 <BookOpen className="w-3.5 h-3.5" />
                 Бхагавад-гита
@@ -151,9 +151,9 @@ export function HomeView({ onSelectTab, onOpenBhagavadGita }: HomeViewProps) {
               <button
                 type="button"
                 onClick={() => onSelectTab('audio')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#FBF8F1]/90 hover:bg-[#FBF8F1] text-[#201B16] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-sand sm:bg-[#FBF8F1]/90 hover:bg-rule sm:hover:bg-[#FBF8F1] text-ink sm:text-[#201B16] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
               >
-                <Headphones className="w-3.5 h-3.5 text-[#8C3D18]" />
+                <Headphones className="w-3.5 h-3.5 text-saffron sm:text-[#8C3D18]" />
                 Аудио
               </button>
             </div>
@@ -163,7 +163,7 @@ export function HomeView({ onSelectTab, onOpenBhagavadGita }: HomeViewProps) {
 
       {/* Compact Section Directory */}
       <section aria-label="Разделы библиотеки" className="space-y-3">
-        <div className="flex items-baseline justify-between gap-2 border-b border-rule pb-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 border-b border-rule pb-2">
           <h2 className="font-display text-2xl font-semibold text-ink">Разделы приложения</h2>
           <span className="text-xs text-graphite">Выберите нужный раздел</span>
         </div>

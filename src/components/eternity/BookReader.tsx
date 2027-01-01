@@ -805,18 +805,18 @@ export function BookReader({
               </div>
             )}
 
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center justify-between gap-2 sm:gap-3">
               <button
                 type="button"
                 disabled={isFirstOfBook}
                 onClick={() => flipPage(-1)}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium bg-sand text-ink rounded-lg hover:bg-rule disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5 text-xs sm:text-sm font-medium bg-sand text-ink rounded-lg hover:bg-rule disabled:opacity-40 cursor-pointer whitespace-nowrap"
               >
-                <ChevronLeft className="w-4 h-4" />
-                {viewMode === 'pages' ? 'Назад' : 'Пред. глава'}
+                <ChevronLeft className="w-4 h-4 shrink-0" />
+                {viewMode === 'pages' ? 'Назад' : 'Пред.'}
               </button>
 
-              <span className="text-xs font-mono-tabular text-graphite text-center">
+              <span className="text-xs font-mono-tabular text-graphite text-center shrink-0">
                 {globalPageNumber} / {totalBookPages}
               </span>
 
@@ -824,10 +824,10 @@ export function BookReader({
                 type="button"
                 disabled={isLastOfBook}
                 onClick={() => flipPage(1)}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5 text-xs sm:text-sm font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover disabled:opacity-40 cursor-pointer whitespace-nowrap"
               >
-                {viewMode === 'pages' ? 'Вперёд' : 'След. глава'}
-                <ChevronRight className="w-4 h-4" />
+                {viewMode === 'pages' ? 'Вперёд' : 'След.'}
+                <ChevronRight className="w-4 h-4 shrink-0" />
               </button>
             </div>
 

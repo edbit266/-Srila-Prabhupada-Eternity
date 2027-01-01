@@ -24,10 +24,10 @@ export function OfflineBanner() {
   return (
     <div
       role="status"
-      className="fixed top-[68px] left-1/2 -translate-x-1/2 z-40 inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-maroon-solid text-on-accent rounded-lg shadow-lg whitespace-nowrap"
+      className="fixed top-[calc(env(safe-area-inset-top)+4rem)] left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)] inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-maroon-solid text-on-accent rounded-lg shadow-lg text-center"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>Нет сети — библиотека работает в офлайн-режиме</span>
+      <span>Нет сети — работает офлайн</span>
     </div>
   );
 }

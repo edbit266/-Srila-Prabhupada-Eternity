@@ -1013,7 +1013,7 @@ export function LakshmiView({ highlightId, onNotify }: LakshmiViewProps) {
                   <h3 className="font-display text-xl font-semibold text-ink leading-snug">{item.title}</h3>
                   <p className="text-xs text-graphite prose-measure">{item.description}</p>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {playable && (
                     <button
                       type="button"

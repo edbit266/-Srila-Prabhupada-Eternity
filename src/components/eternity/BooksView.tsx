@@ -171,7 +171,7 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
               <p className="text-xs uppercase tracking-[0.18em] text-saffron font-medium">
                 Ведическая библиотека · Офлайн-архив
               </p>
-              <h1 className="font-display text-4xl sm:text-6xl font-semibold leading-[1.03] tracking-tight text-ink">
+              <h1 className="font-display text-3xl sm:text-5xl font-semibold leading-[1.06] tracking-tight text-ink">
                 Бхагавад-гита и все тома Шримад-Бхагаватам
               </h1>
               <p className="text-base sm:text-lg text-graphite leading-relaxed prose-measure">

@@ -266,9 +266,9 @@ export function BottomDockNav({ activeTab, onSelectTab, onNavigateToHit }: Botto
       {drawerOpen && (
         <section
           aria-label="Результаты поиска и история запросов"
-          className="fixed left-0 right-0 bottom-[108px] sm:bottom-[104px] z-40 px-3 sm:px-6"
+          className="fixed left-0 right-0 bottom-[calc(env(safe-area-inset-bottom)+104px)] sm:bottom-[104px] z-40 px-2 sm:px-6"
         >
-          <div className="max-w-4xl mx-auto max-h-[64vh] bg-paper border border-rule rounded-xl shadow-2xl flex flex-col overflow-hidden">
+          <div className="max-w-4xl mx-auto max-h-[60vh] bg-paper border border-rule rounded-xl shadow-2xl flex flex-col overflow-hidden">
             <div className="px-4 py-3 border-b border-rule bg-sheet flex items-center justify-between gap-3">
               <div className="text-xs text-graphite flex items-center gap-2">
                 {query.trim().length >= 2 ? (
@@ -438,13 +438,13 @@ export function BottomDockNav({ activeTab, onSelectTab, onNavigateToHit }: Botto
       {/* Persistent Bottom Bar */}
       <footer
         aria-label="Нижняя панель поиска и разделов"
-        className="fixed bottom-0 left-0 right-0 z-40 bg-paper/96 backdrop-blur-md border-t border-rule shadow-[0_-4px_20px_rgba(32,27,22,0.06)]"
+        className="fixed bottom-0 left-0 right-0 z-40 w-full bg-paper/96 backdrop-blur-md border-t border-rule shadow-[0_-4px_20px_rgba(32,27,22,0.08)] pb-[max(0.45rem,env(safe-area-inset-bottom))]"
       >
-        <div className="max-w-5xl mx-auto px-3 sm:px-6 pt-2 pb-2 space-y-1.5">
+        <div className="max-w-5xl mx-auto px-2 sm:px-6 pt-2 space-y-1.5 min-w-0">
           {/* Unified Search Row */}
-          <form onSubmit={handleSubmit} className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-graphite absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <form onSubmit={handleSubmit} className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-graphite absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 ref={inputRef}
                 type="search"
@@ -456,8 +456,8 @@ export function BottomDockNav({ activeTab, onSelectTab, onNavigateToHit }: Botto
                   setOnlineError(null);
                   if (!drawerOpen) setDrawerOpen(true);
                 }}
-                placeholder="Поиск по книгам, аудио, мантрам, файлам, фото и истории…"
-                className="w-full h-10 pl-9 pr-9 text-sm bg-sheet border border-rule rounded-lg text-ink placeholder:text-graphite/75 focus:border-saffron"
+                placeholder="Поиск по книгам, мантрам, аудио…"
+                className="w-full h-9 sm:h-10 pl-8 sm:pl-9 pr-8 text-[13px] sm:text-sm bg-sheet border border-rule rounded-lg text-ink placeholder:text-graphite/75 focus:border-saffron"
               />
               {query && (
                 <button
@@ -468,7 +468,7 @@ export function BottomDockNav({ activeTab, onSelectTab, onNavigateToHit }: Botto
                     setOnlineResult(null);
                     setOnlineError(null);
                   }}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-graphite hover:text-ink cursor-pointer"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-graphite hover:text-ink cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -476,14 +476,14 @@ export function BottomDockNav({ activeTab, onSelectTab, onNavigateToHit }: Botto
             </div>
             <button
               type="submit"
-              className="h-10 px-3.5 text-xs font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-9 sm:h-10 px-3 sm:px-3.5 text-xs font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Найти
             </button>
           </form>
 
           {/* 7 Single-line Navigation Tabs */}
-          <nav aria-label="Разделы приложения" className="grid grid-cols-7 gap-0.5 sm:gap-1">
+          <nav aria-label="Разделы приложения" className="grid grid-cols-7 gap-0 sm:gap-1 min-w-0">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -495,14 +495,16 @@ export function BottomDockNav({ activeTab, onSelectTab, onNavigateToHit }: Botto
                     setDrawerOpen(false);
                     onSelectTab(item.id);
                   }}
-                  className={`h-11 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer whitespace-nowrap px-0.5 sm:px-1 ${
+                  className={`h-11 min-w-0 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer px-0 sm:px-1 ${
                     active
                       ? 'bg-sand text-saffron font-semibold'
                       : 'text-graphite hover:text-ink hover:bg-sand/50'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="text-[10px] sm:text-[11px] leading-none whitespace-nowrap">{item.label}</span>
+                  <Icon className="w-[17px] h-[17px] sm:w-4 sm:h-4 shrink-0" />
+                  <span className="text-[9px] min-[390px]:text-[10px] sm:text-[11px] leading-none tracking-[-0.02em] sm:tracking-normal whitespace-nowrap truncate max-w-full">
+                    {item.label}
+                  </span>
                 </button>
               );
             })}

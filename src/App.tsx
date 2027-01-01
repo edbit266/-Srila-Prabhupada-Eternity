@@ -48,7 +48,7 @@ function EternityShell() {
   const activeHighlight = pendingTarget && pendingTarget.tab === activeTab ? pendingTarget.id : null;
 
   return (
-    <div className="min-h-screen vedic-canvas text-ink flex flex-col">
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip vedic-canvas text-ink flex flex-col">
       <Header
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
@@ -57,8 +57,10 @@ function EternityShell() {
       <OfflineBanner />
 
       <main
-        className={`flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-8 sm:pt-10 ${
-          currentAudio ? 'pb-48 sm:pb-44' : 'pb-36 sm:pb-32'
+        className={`flex-1 max-w-6xl w-full min-w-0 mx-auto px-3 sm:px-6 pt-4 sm:pt-8 ${
+          currentAudio
+            ? 'pb-[calc(env(safe-area-inset-bottom)+13.5rem)] sm:pb-44'
+            : 'pb-[calc(env(safe-area-inset-bottom)+8.75rem)] sm:pb-32'
         }`}
       >
         {!ready ? (
@@ -131,7 +133,7 @@ function EternityShell() {
       {toast && (
         <div
           role="status"
-          className="fixed top-20 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] px-4 py-2.5 text-xs font-medium bg-player text-on-accent rounded-lg shadow-xl border border-player-border"
+          className="fixed top-[calc(env(safe-area-inset-top)+4.25rem)] left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-24px)] text-center px-4 py-2.5 text-xs font-medium bg-player text-on-accent rounded-lg shadow-xl border border-player-border"
         >
           {toast}
         </div>

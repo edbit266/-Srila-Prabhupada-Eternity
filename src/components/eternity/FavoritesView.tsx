@@ -374,7 +374,7 @@ export function FavoritesView({ onNavigateToHit, onSelectTab, onNotify }: Favori
                       <p className="text-xs text-graphite truncate">{item.description}</p>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {playable && (
                       <button
                         type="button"
