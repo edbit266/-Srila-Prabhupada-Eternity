@@ -98,8 +98,25 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
           ? `Полная копия сохранена: ${filesCount} файлов${sizeLabel} + вся библиотека.`
           : 'Полная копия сохранена (все книги, мантры, избранное и настройки).'
       );
-    } catch {
-      onNotify('Не удалось создать полную копию архива.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (
+        msg.includes('ARCHIVE_TOO_LARGE') ||
+        msg.includes('Allocation') ||
+        msg.includes('RangeError') ||
+        msg.includes('memory') ||
+        msg.includes('Maximum call stack') ||
+        msg.includes('exceeded') ||
+        msg.includes('network')
+      ) {
+        onNotify(
+          'Библиотека превышает 500 МБ (на устройстве 1.4 ГБ). Мобильный браузер не может упаковать весь объём в один ZIP из-за лимита RAM. Ваши файлы в безопасности в памяти приложения. Используйте JSON-экспорт ниже или облачную синхронизацию.'
+        );
+      } else {
+        onNotify(
+          'Не удалось создать архив. Рекомендуем использовать экспорт JSON или облачную синхронизацию.'
+        );
+      }
     } finally {
       setArchiveBusy('idle');
       setArchiveProgress('');

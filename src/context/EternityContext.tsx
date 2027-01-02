@@ -1226,17 +1226,39 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
     readingPositions,
   ]);
 
-  const exportJsonBackup = useCallback(() => {
-    const payload = buildBackupPayload();
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+  const shareOrDownloadBlob = async (blob: Blob, filename: string, title: string, text: string) => {
+    const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          files: [file],
+          title,
+          text,
+        });
+        return;
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+      }
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `prabhupada-eternity-update-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
+  const exportJsonBackup = useCallback(async () => {
+    const payload = buildBackupPayload();
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    await shareOrDownloadBlob(
+      blob,
+      `prabhupada-eternity-update-${new Date().toISOString().slice(0, 10)}.json`,
+      'Резервная копия (JSON)',
+      'Шрила Прабхупада Вечность: закладки, история и настройки'
+    );
   }, [buildBackupPayload]);
 
   const importJsonBackup = useCallback(
@@ -1397,6 +1419,17 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
       const allKeys = await blobKeys();
       const relevantKeys = allKeys.filter((k) => /^(audio|doc|book|img|video|greeting):/.test(k));
 
+      // Quick pre-check for total size to prevent mobile browser OOM crash for >450MB libraries
+      let preflightBytes = 0;
+      for (const k of relevantKeys) {
+        const b = await blobGet(k);
+        if (b) preflightBytes += b.size;
+      }
+
+      if (preflightBytes > 450 * 1024 * 1024) {
+        throw new Error('ARCHIVE_TOO_LARGE');
+      }
+
       const blobManifest: EternityBackupBlobEntry[] = [];
       let totalBytes = 0;
 
@@ -1461,14 +1494,14 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         compression: 'STORE',
       });
 
-      const url = URL.createObjectURL(archiveBlob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `srila-prabhupada-eternity-full-${new Date().toISOString().slice(0, 10)}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      onProgress?.('Открытие меню отправки…');
+      const filename = `srila-prabhupada-eternity-full-${new Date().toISOString().slice(0, 10)}.zip`;
+      await shareOrDownloadBlob(
+        archiveBlob,
+        filename,
+        'Полная резервная копия ZIP',
+        'Шрила Прабхупада Вечность: все аудио, книги, фото и данные'
+      );
 
       return { filesCount: blobManifest.length, totalBytes };
     },
