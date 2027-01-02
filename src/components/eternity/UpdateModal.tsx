@@ -11,6 +11,16 @@ import {
   saveCustomGreetingFile,
   saveGreetingSettings,
 } from '../../lib/greetingAudio';
+import {
+  applyOtaUpdateAndReload,
+  formatLastChecked,
+  getCurrentBuildId,
+  loadOtaSettings,
+  performOtaCheck,
+  saveOtaSettings,
+  subscribeOtaSettings,
+  type OtaSettings,
+} from '../../lib/otaUpdates';
 
 interface UpdateModalProps {
   open: boolean;
@@ -31,12 +41,13 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
     exportJsonBackup,
     exportFullArchive,
     importFullArchive,
-    checkForOtaUpdate,
     syncCloudSnapshot,
   } = useEternity();
 
   const [checkingOta, setCheckingOta] = useState(false);
+  const [otaSettings, setOtaSettings] = useState<OtaSettings>(() => loadOtaSettings());
   const [otaStatus, setOtaStatus] = useState<'idle' | 'updated' | 'up-to-date' | 'unavailable'>('idle');
+  const currentBuildId = getCurrentBuildId();
   const [syncingCloud, setSyncingCloud] = useState(false);
   const [archiveBusy, setArchiveBusy] = useState<'idle' | 'export' | 'import'>('idle');
   const [archiveProgress, setArchiveProgress] = useState('');
@@ -54,6 +65,18 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
     const latest = loadGreetingSettings();
     setGreetingEnabled(latest.enabled);
     setGreetingVolume(latest.volume);
+    const latestOta = loadOtaSettings();
+    setOtaSettings(latestOta);
+    if (
+      latestOta.lastFoundBuildId &&
+      latestOta.lastFoundBuildId !== currentBuildId &&
+      currentBuildId !== 'dev'
+    ) {
+      setOtaStatus('updated');
+    } else if (latestOta.lastFoundBuildId === 'sw-update') {
+      setOtaStatus('updated');
+    }
+    const unsubOta = subscribeOtaSettings((next) => setOtaSettings(next));
     void getBlobStorageStats().then((stats) => {
       if (active) setStorageStats(stats);
     });
@@ -62,22 +85,24 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
     });
     return () => {
       active = false;
+      unsubOta();
     };
-  }, [open, audioItems.length, documents.length, images.length, books.length]);
+  }, [open, audioItems.length, documents.length, images.length, books.length, currentBuildId]);
 
   if (!open) return null;
 
   const handleOtaCheck = async () => {
     setCheckingOta(true);
     try {
-      const result = await checkForOtaUpdate();
-      setOtaStatus(result);
-      if (result === 'updated') {
-        onNotify('Найдено обновление приложения — нажмите «Перезагрузить».');
-      } else if (result === 'up-to-date') {
+      const result = await performOtaCheck();
+      setOtaStatus(result.status);
+      setOtaSettings(loadOtaSettings());
+      if (result.status === 'updated') {
+        onNotify('Найдено обновление приложения — нажмите «Перезагрузить сейчас».');
+      } else if (result.status === 'up-to-date') {
         onNotify('У вас установлена актуальная версия приложения.');
       } else {
-        onNotify('Проверка по воздуху недоступна в текущем режиме браузера.');
+        onNotify('Не удалось связаться с сервером обновлений. Проверьте интернет.');
       }
     } finally {
       setCheckingOta(false);
@@ -421,11 +446,51 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
         </section>
 
         {/* OTA Section */}
-        <section className="space-y-2.5 border-t border-rule pt-4">
-          <h3 className="text-sm font-semibold text-ink">3. Обновление приложения по воздуху</h3>
-          <p className="text-xs text-graphite leading-relaxed">
-            Проверяет новую версию интерфейса. Все ваши локальные книги, MP3, документы и история поисков остаются нетронутыми.
-          </p>
+        <section className="space-y-3 border-t border-rule pt-4">
+          <div className="space-y-1">
+            <h3 className="text-sm font-semibold text-ink">3. Обновление приложения по воздуху</h3>
+            <p className="text-xs text-graphite leading-relaxed">
+              Проверяет новую версию интерфейса. Все ваши локальные книги, MP3, документы, папки и история остаются нетронутыми.
+            </p>
+          </div>
+
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-sand/70 border border-rule cursor-pointer hover:bg-sand transition-colors">
+            <input
+              type="checkbox"
+              checked={otaSettings.autoCheck}
+              onChange={(e) => {
+                const next = e.target.checked;
+                const saved = saveOtaSettings({ autoCheck: next });
+                setOtaSettings(saved);
+                onNotify(
+                  next
+                    ? 'Автопоиск обновлений включён.'
+                    : 'Включён ручной режим обновлений.'
+                );
+              }}
+              className="accent-saffron w-4 h-4 mt-0.5 shrink-0 cursor-pointer"
+            />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-ink leading-snug">
+                Автоматически искать обновления по воздуху
+              </p>
+              <p className="text-[11px] text-graphite mt-0.5 leading-relaxed">
+                {otaSettings.autoCheck
+                  ? 'Автопоиск включён — проверяет при запуске и каждые 30 минут.'
+                  : 'Ручной режим — обновления проверяются только по кнопке ниже.'}
+              </p>
+            </div>
+          </label>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-graphite">
+            <span>
+              Последняя проверка: <span className="text-ink font-medium">{formatLastChecked(otaSettings.lastCheckedAtMs)}</span>
+            </span>
+            <span className="font-mono-tabular">
+              Сборка: {currentBuildId}
+            </span>
+          </div>
+
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -439,8 +504,8 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
             {otaStatus === 'updated' && (
               <button
                 type="button"
-                onClick={() => window.location.reload()}
-                className="px-3.5 py-2 text-xs font-medium bg-teal-solid text-on-accent rounded-lg hover:opacity-90 cursor-pointer"
+                onClick={() => void applyOtaUpdateAndReload()}
+                className="px-3.5 py-2 text-xs font-semibold bg-teal-solid text-on-accent rounded-lg hover:opacity-90 cursor-pointer"
               >
                 Перезагрузить сейчас
               </button>
@@ -448,6 +513,16 @@ export function UpdateModal({ open, onClose, onNotify }: UpdateModalProps) {
           </div>
           {otaStatus === 'up-to-date' && (
             <p className="text-xs text-teal">Установлена актуальная версия.</p>
+          )}
+          {otaStatus === 'updated' && (
+            <p className="text-xs text-saffron font-medium">
+              Доступно новое обновление — нажмите «Перезагрузить сейчас».
+            </p>
+          )}
+          {otaStatus === 'unavailable' && (
+            <p className="text-xs text-graphite">
+              Сервер обновлений временно недоступен. Попробуйте позже при подключении к интернету.
+            </p>
           )}
         </section>
 

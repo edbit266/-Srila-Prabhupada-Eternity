@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, CalendarDays, ExternalLink, Heart, Image as ImageIcon, LogIn, LogOut, Moon, MoreVertical, Palette, RefreshCw, Send, Sun } from 'lucide-react';
+import { Bell, CalendarDays, ExternalLink, Headphones, Heart, Image as ImageIcon, LogIn, LogOut, Moon, MoreVertical, Palette, RefreshCw, Send, Sun } from 'lucide-react';
 import { useEternity } from '../context/EternityContext';
 import { getVedicThemeMeta } from '../lib/vedicThemes';
 import { loadCalendarSettings, subscribeCalendarSettings, type CalendarSettings } from '../lib/vaishnavaCalendar';
@@ -22,6 +22,7 @@ interface HeaderProps {
   onOpenTelegramGroup: () => void;
   onOpenAlerts: () => void;
   onOpenCalendar: () => void;
+  onOpenAudioSettings: () => void;
 }
 
 const TAB_TITLES: Record<EternityTab, string> = {
@@ -43,6 +44,7 @@ export function Header({
   onOpenTelegramGroup,
   onOpenAlerts,
   onOpenCalendar,
+  onOpenAudioSettings,
 }: HeaderProps) {
   const { user, isSigningIn, signIn, signOutUser, theme, toggleTheme, vedicTheme, bookmarks, audioItems, images } = useEternity();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -226,6 +228,27 @@ export function Header({
                     <p className="text-sm font-semibold text-ink leading-tight">Календарь</p>
                     <p className="text-[11px] text-graphite truncate mt-0.5">
                       Экадаши и праздники · {calSettings.city}
+                    </p>
+                  </div>
+                </button>
+
+                {/* 5. Аудио (папки, загрузка MP3, Telegram и настройки) */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenAudioSettings();
+                  }}
+                  className="w-full px-4 py-2.5 text-left flex items-center gap-3 hover:bg-sand transition-colors cursor-pointer"
+                >
+                  <span className="w-9 h-9 rounded-lg bg-teal-solid text-on-accent inline-flex items-center justify-center shrink-0">
+                    <Headphones className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-ink leading-tight">Аудио</p>
+                    <p className="text-[11px] text-graphite truncate mt-0.5">
+                      Папки, загрузка MP3 и Telegram · {audioItems.length}
                     </p>
                   </div>
                 </button>

@@ -5,8 +5,18 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
+  const buildId =
+    process.env.APP_BUILD_ID ||
+    (command === 'serve'
+      ? 'dev'
+      : new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14));
+  const updatedAt = new Date().toISOString();
+
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -49,7 +59,7 @@ export default defineConfig(() => {
         workbox: {
           globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,jpg,mp3,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json$/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -88,7 +98,7 @@ export default defineConfig(() => {
       }),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // in production builds. Also emits dist/version.json for OTA checks.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -101,6 +111,13 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.resolve(distDir, 'version.json'),
+              JSON.stringify({buildId, updatedAt}, null, 2),
+              'utf-8'
+            );
           }
         },
       },

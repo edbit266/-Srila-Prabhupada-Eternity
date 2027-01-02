@@ -39,6 +39,39 @@ function extractApiError(err: unknown): { status: number; message: string } {
 const app = express();
 app.use(express.json({ limit: '16mb' }));
 
+const SERVER_STARTED_AT = new Date().toISOString();
+
+function readAppVersionInfo(): { buildId: string; updatedAt: string } {
+  const versionPath = path.resolve(__dirname, 'dist', 'version.json');
+  try {
+    if (fs.existsSync(versionPath)) {
+      const raw = JSON.parse(fs.readFileSync(versionPath, 'utf-8')) as {
+        buildId?: unknown;
+        updatedAt?: unknown;
+      };
+      if (typeof raw.buildId === 'string' && raw.buildId.trim().length > 0) {
+        return {
+          buildId: raw.buildId.trim(),
+          updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : SERVER_STARTED_AT,
+        };
+      }
+    }
+  } catch {
+    // ignore read error and fall back below
+  }
+  return {
+    buildId: process.env.APP_BUILD_ID || 'dev',
+    updatedAt: SERVER_STARTED_AT,
+  };
+}
+
+app.get('/api/app/version', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.json(readAppVersionInfo());
+});
+
 app.post('/api/eternity/search', async (req, res) => {
   try {
     const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';

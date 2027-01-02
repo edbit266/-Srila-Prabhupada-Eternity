@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Folder,
   Forward,
   Headphones,
@@ -26,6 +27,7 @@ import type { EternityAudioItem } from '../../types/eternity';
 interface FullscreenAudioPlayerProps {
   open: boolean;
   onClose: () => void;
+  onBackToAudio?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -87,7 +89,12 @@ function formatTime(sec: number): string {
   return `${m}:${s < 10 ? '0' : ''}${s}`;
 }
 
-export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAudioPlayerProps) {
+export function FullscreenAudioPlayer({
+  open,
+  onClose,
+  onBackToAudio,
+  onNotify,
+}: FullscreenAudioPlayerProps) {
   const {
     audioItems,
     currentAudio,
@@ -197,6 +204,12 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.closest('input[type="range"]'))) {
+      touchStartXRef.current = null;
+      touchStartYRef.current = null;
+      return;
+    }
     if (e.touches.length !== 1) {
       touchStartXRef.current = null;
       touchStartYRef.current = null;
@@ -215,13 +228,17 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
     touchStartXRef.current = null;
     touchStartYRef.current = null;
 
-    if (Math.abs(diffX) > 65 && Math.abs(diffX) > Math.abs(diffY) * 1.3) {
-      if (diffX < 0) {
+    if (Math.abs(diffX) > 70 && Math.abs(diffX) > Math.abs(diffY) * 1.25) {
+      if (diffX > 0) {
+        // Swipe right -> return back to Audio folders screen
+        if (onBackToAudio) {
+          onBackToAudio();
+        } else {
+          onClose();
+        }
+      } else {
         // Swipe left -> next track
         playNextAudio();
-      } else {
-        // Swipe right -> prev track
-        playPrevAudio();
       }
     }
   };
@@ -250,18 +267,27 @@ export function FullscreenAudioPlayer({ open, onClose, onNotify }: FullscreenAud
 
       {/* Top Header Bar */}
       <header className="relative z-10 px-4 sm:px-8 pt-[max(1rem,env(safe-area-inset-top))] pb-4 border-b border-white/10 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div
-            className="w-10 h-10 rounded-2xl flex items-center justify-center shadow-lg shadow-black/40 text-[#140F0D]"
-            style={{ backgroundColor: activeTheme.accentColor }}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (onBackToAudio) {
+                onBackToAudio();
+              } else {
+                onClose();
+              }
+            }}
+            aria-label="Вернуться в Аудио"
+            title="Вернуться в Аудио (или свайп вправо)"
+            className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 inline-flex items-center justify-center text-white transition-colors shrink-0 cursor-pointer"
           >
-            <Headphones className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-[10px] font-mono-tabular uppercase tracking-[0.2em] text-white/70">
-              Духовный медиацентр · ИСККОН
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div className="min-w-0">
+            <p className="text-[10px] font-mono-tabular uppercase tracking-[0.18em] text-white/70 truncate">
+              Свайп вправо — назад в Аудио
             </p>
-            <h2 className="font-display text-xl sm:text-2xl font-semibold tracking-wide text-white">
+            <h2 className="font-display text-lg sm:text-2xl font-semibold tracking-wide text-white truncate">
               Мелодии, Киртаны и Лекции
             </h2>
           </div>

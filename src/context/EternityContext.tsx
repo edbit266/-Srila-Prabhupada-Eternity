@@ -22,6 +22,7 @@ import {
   VEDIC_THEME_STORAGE_KEY,
   type VedicThemeId,
 } from '../lib/vedicThemes';
+import { performOtaCheck } from '../lib/otaUpdates';
 import type {
   AudioSection,
   DocumentItem,
@@ -1614,19 +1615,8 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
   );
 
   const checkForOtaUpdate = useCallback(async (): Promise<'updated' | 'up-to-date' | 'unavailable'> => {
-    if (!('serviceWorker' in navigator)) return 'unavailable';
-    try {
-      const reg = await navigator.serviceWorker.getRegistration();
-      if (!reg) return 'unavailable';
-      await reg.update();
-      if (reg.waiting) {
-        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-        return 'updated';
-      }
-      return 'up-to-date';
-    } catch {
-      return 'unavailable';
-    }
+    const res = await performOtaCheck();
+    return res.status;
   }, []);
 
   const syncCloudSnapshot = useCallback(async (): Promise<boolean> => {

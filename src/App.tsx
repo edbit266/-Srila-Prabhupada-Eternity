@@ -23,6 +23,10 @@ import { TelegramNotifierManager } from './components/eternity/TelegramNotifierM
 import { VaishnavaCalendarModal } from './components/eternity/VaishnavaCalendarModal';
 import { CalendarNotifierManager } from './components/eternity/CalendarNotifierManager';
 import { VoiceAssistantModal } from './components/eternity/VoiceAssistantModal';
+import { AudioSettingsModal } from './components/eternity/AudioSettingsModal';
+import { AutoUpdateManager } from './components/eternity/AutoUpdateManager';
+import { applyOtaUpdateAndReload } from './lib/otaUpdates';
+import { RefreshCw, X } from 'lucide-react';
 import { EternityProvider, useEternity } from './context/EternityContext';
 import type { EternityTab } from './types/eternity';
 
@@ -35,7 +39,9 @@ function EternityShell() {
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
   const [audioPlayerOpen, setAudioPlayerOpen] = useState(false);
+  const [otaUpdateAvailable, setOtaUpdateAvailable] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [pendingTarget, setPendingTarget] = useState<{
     tab: EternityTab;
@@ -120,8 +126,39 @@ function EternityShell() {
         onOpenTelegramGroup={() => setTgGroupOpen(true)}
         onOpenAlerts={() => setAlertsOpen(true)}
         onOpenCalendar={() => setCalendarOpen(true)}
+        onOpenAudioSettings={() => setAudioSettingsOpen(true)}
       />
       <OfflineBanner />
+      {otaUpdateAvailable && (
+        <div
+          role="status"
+          className="bg-teal-solid text-on-accent px-3 py-2 text-xs font-medium"
+        >
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Доступно новое обновление по воздуху</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void applyOtaUpdateAndReload()}
+                className="px-3 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-on-accent text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+              >
+                Обновить
+              </button>
+              <button
+                type="button"
+                aria-label="Скрыть уведомление об обновлении"
+                onClick={() => setOtaUpdateAvailable(false)}
+                className="w-6 h-6 inline-flex items-center justify-center rounded-md hover:bg-white/15 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <main
         className={`flex-1 max-w-6xl w-full min-w-0 mx-auto px-3 sm:px-6 pt-4 sm:pt-8 ${
@@ -159,7 +196,11 @@ function EternityShell() {
               />
             )}
             {activeTab === 'audio' && (
-              <AudioView highlightId={activeHighlight} onNotify={notify} />
+              <AudioView
+                highlightId={activeHighlight}
+                onOpenAudioSettings={() => setAudioSettingsOpen(true)}
+                onNotify={notify}
+              />
             )}
             {activeTab === 'lakshmi' && (
               <LakshmiView highlightId={activeHighlight} onNotify={notify} />
@@ -234,9 +275,22 @@ function EternityShell() {
         onOpenAlerts={() => setAlertsOpen(true)}
         onNotify={notify}
       />
+      <AudioSettingsModal
+        open={audioSettingsOpen}
+        onClose={() => setAudioSettingsOpen(false)}
+        onNotify={notify}
+      />
+      <AutoUpdateManager
+        onUpdateAvailable={() => setOtaUpdateAvailable(true)}
+        onNotify={notify}
+      />
       <FullscreenAudioPlayer
         open={audioPlayerOpen}
         onClose={() => setAudioPlayerOpen(false)}
+        onBackToAudio={() => {
+          setAudioPlayerOpen(false);
+          setActiveTab('audio');
+        }}
         onNotify={notify}
       />
 

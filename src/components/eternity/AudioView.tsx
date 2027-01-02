@@ -1,860 +1,447 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ExternalLink,
-  FolderPlus,
-  FolderUp,
+  Folder,
   Headphones,
   Heart,
-  Loader2,
-  Mic,
   Music,
   Pause,
   Play,
-  Plus,
-  Send,
-  Trash2,
-  Upload,
-  X,
+  Settings,
 } from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
 import {
-  cleanTrackTitle,
-  extractFolderName,
-  isAudioFile,
-  sortFilesNaturally,
-} from '../../lib/autoSortFiles';
+  loadCustomAudioFolders,
+  subscribeCustomAudioFolders,
+  type CustomAudioFolder,
+} from '../../lib/audioFolders';
 import { favKey, isFavorited } from '../../lib/favorites';
-import { TelegramImportModal } from './TelegramImportModal';
 import type { AudioSection, EternityAudioItem } from '../../types/eternity';
 
 interface AudioViewProps {
   highlightId?: string | null;
+  onOpenAudioSettings: () => void;
   onNotify: (msg: string) => void;
 }
 
-type AudioTab = 'user' | 'kirtan' | 'lectures' | 'all';
+interface FolderCardData {
+  key: string;
+  name: string;
+  section: AudioSection;
+  sectionLabel: string;
+  isCustom: boolean;
+  items: EternityAudioItem[];
+  playableCount: number;
+}
 
-const TABS: { id: AudioTab; label: string; targetSection: AudioSection; defaultSpeaker: string; defaultSeries: string }[] = [
-  { id: 'user', label: 'Моя музыка', targetSection: 'user', defaultSpeaker: 'Моя музыка', defaultSeries: 'Моя музыка' },
-  { id: 'kirtan', label: 'Киртан', targetSection: 'kirtan', defaultSpeaker: 'Киртан', defaultSeries: 'Киртаны и бхаджаны' },
-  { id: 'lectures', label: 'Лекции', targetSection: 'lectures', defaultSpeaker: 'Шрила Прабхупада', defaultSeries: 'Лекции' },
-  { id: 'all', label: 'Всё', targetSection: 'user', defaultSpeaker: 'Моя музыка', defaultSeries: 'Моя музыка' },
-];
+const SECTION_LABELS: Record<AudioSection, string> = {
+  user: 'Моя папка',
+  music: 'Музыка и бхаджаны',
+  kirtan: 'Киртаны и бхаджаны',
+  lectures: 'Лекции',
+  lndas: 'Лекции',
+  lakshmi: 'Лакшми-Нараяна',
+};
 
-export function AudioView({ highlightId, onNotify }: AudioViewProps) {
+const CORE_PRABHUPADA_KEY = 'core:prabhupada';
+const CORE_LAKSHMI_KEY = 'core:lakshmi';
+const CORE_KIRTAN_KEY = 'core:kirtan';
+
+function getCoreFolderKeyForItem(item: EternityAudioItem): string | null {
+  if (item.section === 'kirtan') return CORE_KIRTAN_KEY;
+  if (item.section === 'music' && /киртан|kirtan|джапа/i.test(`${item.series || ''} ${item.title}`)) {
+    return CORE_KIRTAN_KEY;
+  }
+  if (item.section === 'lakshmi' || item.section === 'lndas') {
+    return CORE_LAKSHMI_KEY;
+  }
+  if (item.section === 'lectures' || item.section === 'music') {
+    return CORE_PRABHUPADA_KEY;
+  }
+  return null;
+}
+
+export function AudioView({ highlightId, onOpenAudioSettings, onNotify }: AudioViewProps) {
   const {
     audioItems,
     currentAudio,
     isPlaying,
     playAudioItem,
     togglePlayPause,
-    addUserAudioFile,
-    addUserAudioUrl,
-    deleteUserAudio,
     bookmarks,
     toggleBookmark,
-    beginImportBatch,
-    updateImportBatchRemaining,
-    endImportBatch,
   } = useEternity();
 
-  const [activeTab, setActiveTab] = useState<AudioTab>('user');
-  const [importing, setImporting] = useState(false);
-  const [importProgress, setImportProgress] = useState('');
-  const [modalOpen, setModalOpen] = useState(false);
-  const [telegramOpen, setTelegramOpen] = useState(false);
-  const [addMode, setAddMode] = useState<'file' | 'url'>('file');
+  const [customFolders, setCustomFolders] = useState<CustomAudioFolder[]>(() => loadCustomAudioFolders());
+  const [selectedFolderKey, setSelectedFolderKey] = useState<string | null>(null);
 
-  // Custom folder creation modal state
-  const [customFolderModalOpen, setCustomFolderModalOpen] = useState(false);
-  const [newCustomFolderName, setNewCustomFolderName] = useState('');
-  const [newCustomFolderSection, setNewCustomFolderSection] = useState<AudioSection>('user');
-  const [customFolderFiles, setCustomFolderFiles] = useState<File[]>([]);
-  const customFolderInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    setCustomFolders(loadCustomAudioFolders());
+    return subscribeCustomAudioFolders(setCustomFolders);
+  }, []);
 
-  // Direct target folder upload
-  const [targetFolderUploadName, setTargetFolderUploadName] = useState<string | null>(null);
-  const targetFolderInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Form states for single add
-  const [title, setTitle] = useState('');
-  const [speaker, setSpeaker] = useState('Моя музыка');
-  const [series, setSeries] = useState('Моя музыка');
-  const [section, setSection] = useState<AudioSection>('user');
-  const [description, setDescription] = useState('');
-  const [audioUrl, setAudioUrl] = useState('');
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  const folderInputRef = useRef<HTMLInputElement | null>(null);
-  const multiFilesInputRef = useRef<HTMLInputElement | null>(null);
-  const singleFileRef = useRef<HTMLInputElement | null>(null);
-
-  const currentTabMeta = TABS.find((t) => t.id === activeTab) || TABS[0];
-
-  const tabCounts = useMemo(() => {
-    const userCount = audioItems.filter((a) => a.section === 'user').length;
-    const kirtanCount = audioItems.filter((a) => a.section === 'kirtan' || a.section === 'music').length;
-    const lecturesCount = audioItems.filter((a) => a.section === 'lectures' || a.section === 'lndas').length;
-    return {
-      user: userCount,
-      kirtan: kirtanCount,
-      lectures: lecturesCount,
-      all: audioItems.length,
+  // Only 3 built-in folders (Шрила Прабхупада, Лакшми Нараяна, Киртан)
+  // + every custom folder created by the user in Audio settings.
+  const folders = useMemo<FolderCardData[]>(() => {
+    const corePrabhupada: FolderCardData = {
+      key: CORE_PRABHUPADA_KEY,
+      name: 'Шрила Прабхупада',
+      section: 'lectures',
+      sectionLabel: 'Лекции и бхаджаны',
+      isCustom: false,
+      items: [],
+      playableCount: 0,
     };
-  }, [audioItems]);
+    const coreLakshmi: FolderCardData = {
+      key: CORE_LAKSHMI_KEY,
+      name: 'Лакшми Нараяна',
+      section: 'lakshmi',
+      sectionLabel: 'Стотры, мантры и лекции',
+      isCustom: false,
+      items: [],
+      playableCount: 0,
+    };
+    const coreKirtan: FolderCardData = {
+      key: CORE_KIRTAN_KEY,
+      name: 'Киртан',
+      section: 'kirtan',
+      sectionLabel: 'Киртаны и воспевание',
+      isCustom: false,
+      items: [],
+      playableCount: 0,
+    };
 
-  const visibleItems = useMemo(() => {
-    if (activeTab === 'all') return audioItems;
-    if (activeTab === 'user') return audioItems.filter((a) => a.section === 'user');
-    if (activeTab === 'kirtan') return audioItems.filter((a) => a.section === 'kirtan' || a.section === 'music');
-    return audioItems.filter((a) => a.section === 'lectures' || a.section === 'lndas');
-  }, [audioItems, activeTab]);
+    const coreMap = new Map<string, FolderCardData>([
+      [CORE_PRABHUPADA_KEY, corePrabhupada],
+      [CORE_LAKSHMI_KEY, coreLakshmi],
+      [CORE_KIRTAN_KEY, coreKirtan],
+    ]);
 
-  const groupedItems = useMemo(() => {
-    const map = new Map<string, EternityAudioItem[]>();
-    for (const item of visibleItems) {
-      const folder = item.series?.trim() || item.sectionLabel || 'Без папки';
-      const arr = map.get(folder) || [];
-      arr.push(item);
-      map.set(folder, arr);
+    const customByNormName = new Map<string, FolderCardData>();
+    for (const cf of customFolders) {
+      const norm = cf.name.trim().toLowerCase();
+      if (!norm) continue;
+      if (customByNormName.has(norm)) continue;
+      customByNormName.set(norm, {
+        key: `custom:${norm}`,
+        name: cf.name.trim(),
+        section: cf.section,
+        sectionLabel: SECTION_LABELS[cf.section] || 'Моя папка',
+        isCustom: true,
+        items: [],
+        playableCount: 0,
+      });
     }
-    return Array.from(map.entries()).map(([folder, items]) => ({ folder, items }));
-  }, [visibleItems]);
 
-  const playableVisible = useMemo(
-    () => visibleItems.filter((a) => Boolean(a.hasLocalBlob || a.audioUrl)),
-    [visibleItems]
+    for (const item of audioItems) {
+      const isPlayable = Boolean(item.hasLocalBlob || item.audioUrl);
+      const normSeries = (item.series || '').trim().toLowerCase();
+      const matchedCustom = normSeries ? customByNormName.get(normSeries) : undefined;
+
+      if (matchedCustom) {
+        matchedCustom.items.push(item);
+        if (isPlayable) matchedCustom.playableCount += 1;
+        continue;
+      }
+
+      const coreKey = getCoreFolderKeyForItem(item);
+      if (coreKey) {
+        const bucket = coreMap.get(coreKey);
+        if (bucket) {
+          bucket.items.push(item);
+          if (isPlayable) bucket.playableCount += 1;
+        }
+      }
+    }
+
+    return [
+      corePrabhupada,
+      coreLakshmi,
+      coreKirtan,
+      ...Array.from(customByNormName.values()).sort((a, b) => a.name.localeCompare(b.name, 'ru')),
+    ];
+  }, [customFolders, audioItems]);
+
+  // If a global/voice search highlighted an audio item, automatically open its matching folder
+  useEffect(() => {
+    if (!highlightId) return;
+    const hit = audioItems.find((a) => a.id === highlightId);
+    if (!hit) return;
+    const normSeries = (hit.series || '').trim().toLowerCase();
+    const matchedCustom = folders.find((f) => f.isCustom && f.key === `custom:${normSeries}`);
+    if (matchedCustom) {
+      setSelectedFolderKey(matchedCustom.key);
+      return;
+    }
+    const coreKey = getCoreFolderKeyForItem(hit);
+    if (coreKey) {
+      setSelectedFolderKey(coreKey);
+    }
+  }, [highlightId, audioItems, folders]);
+
+  const activeFolder = selectedFolderKey
+    ? folders.find((f) => f.key === selectedFolderKey) ?? null
+    : null;
+
+  const displayedTracks = useMemo(() => {
+    if (activeFolder) return activeFolder.items;
+    return audioItems.filter((a) => Boolean(a.hasLocalBlob || a.audioUrl));
+  }, [activeFolder, audioItems]);
+
+  const playableDisplayed = useMemo(
+    () => displayedTracks.filter((a) => Boolean(a.hasLocalBlob || a.audioUrl)),
+    [displayedTracks]
   );
-
-  const handleBatchAudioUpload = async (fileList: FileList | null, targetTab: AudioTab, customFolder?: string, customSection?: AudioSection) => {
-    if (!fileList || fileList.length === 0) return;
-    const targetMeta = TABS.find((t) => t.id === targetTab) || TABS[0];
-    const audioFiles = sortFilesNaturally(Array.from(fileList).filter(isAudioFile));
-
-    if (audioFiles.length === 0) {
-      onNotify('В выбранных файлах не найдено аудио (.mp3, .m4a, .wav, .ogg, .flac).');
-      return;
-    }
-
-    setImporting(true);
-    beginImportBatch(audioFiles.length);
-    try {
-      const reversed = [...audioFiles].reverse();
-      for (let i = 0; i < reversed.length; i += 1) {
-        const file = reversed[i];
-        updateImportBatchRemaining(reversed.length - i - 1);
-        setImportProgress(`Загрузка ${i + 1} из ${reversed.length}: ${file.name}`);
-        const folderName = customFolder?.trim() || extractFolderName(file, targetMeta.defaultSeries);
-        const sec = customSection || targetMeta.targetSection;
-        await addUserAudioFile(file, {
-          title: cleanTrackTitle(file.name),
-          artistOrSpeaker: targetMeta.defaultSpeaker,
-          series: folderName,
-          section: sec,
-          description: `Папка «${folderName}» · сохранено офлайн.`,
-        });
-      }
-      const stats = endImportBatch();
-      const parts: string[] = [];
-      if (stats.added > 0) parts.push(`добавлено: ${stats.added}`);
-      if (stats.replaced > 0) parts.push(`заменено: ${stats.replaced}`);
-      if (stats.skipped > 0) parts.push(`пропущено: ${stats.skipped}`);
-      onNotify(
-        parts.length > 0
-          ? `Папка «${customFolder || targetMeta.label}» — ${parts.join(', ')}.`
-          : 'Загрузка завершена без изменений.'
-      );
-    } catch {
-      endImportBatch();
-      onNotify('Ошибка при сохранении части аудиофайлов. Проверьте свободную память устройства.');
-    } finally {
-      setImporting(false);
-      setImportProgress('');
-      if (folderInputRef.current) folderInputRef.current.value = '';
-      if (multiFilesInputRef.current) multiFilesInputRef.current.value = '';
-      if (customFolderInputRef.current) customFolderInputRef.current.value = '';
-      if (targetFolderInputRef.current) targetFolderInputRef.current.value = '';
-    }
-  };
-
-  const handleCreateCustomFolderSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCustomFolderName.trim()) {
-      onNotify('Введите название папки.');
-      return;
-    }
-    if (customFolderFiles.length === 0) {
-      onNotify('Выберите хотя бы один аудиофайл (.mp3, .wav, .m4a) для добавления в эту папку.');
-      return;
-    }
-    setCustomFolderModalOpen(false);
-    const dataTransfer = new DataTransfer();
-    for (const f of customFolderFiles) {
-      dataTransfer.items.add(f);
-    }
-    const folderName = newCustomFolderName.trim();
-    const sec = newCustomFolderSection;
-    setNewCustomFolderName('');
-    setCustomFolderFiles([]);
-    await handleBatchAudioUpload(dataTransfer.files, activeTab, folderName, sec);
-  };
-
-  const openModalPreset = (mode: 'file' | 'url') => {
-    setAddMode(mode);
-    setSection(currentTabMeta.targetSection);
-    setSpeaker(currentTabMeta.defaultSpeaker);
-    setSeries(currentTabMeta.defaultSeries);
-    setModalOpen(true);
-  };
-
-  const handleSaveModal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      if (addMode === 'file') {
-        if (!selectedFile) {
-          onNotify('Выберите MP3, WAV, M4A или OGG файл.');
-          return;
-        }
-        const saved = await addUserAudioFile(selectedFile, {
-          title: title.trim() || cleanTrackTitle(selectedFile.name),
-          artistOrSpeaker: speaker,
-          series,
-          section,
-          description,
-        });
-        if (!saved) {
-          onNotify('Файл пропущен (дубликат).');
-          return;
-        }
-        onNotify('Аудиофайл сохранён офлайн.');
-      } else {
-        const trimmedUrl = audioUrl.trim();
-        if (!trimmedUrl || !/^https?:\/\//i.test(trimmedUrl)) {
-          onNotify('Укажите корректную прямую ссылку https://… на аудиофайл.');
-          return;
-        }
-        if (!title.trim()) {
-          onNotify('Введите название записи.');
-          return;
-        }
-        await addUserAudioUrl({
-          title,
-          artistOrSpeaker: speaker,
-          series,
-          section,
-          description,
-          audioUrl: trimmedUrl,
-        });
-        onNotify('Аудиоссылка добавлена.');
-      }
-      setTitle('');
-      setDescription('');
-      setAudioUrl('');
-      setSelectedFile(null);
-      if (singleFileRef.current) singleFileRef.current.value = '';
-      setModalOpen(false);
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const handleRowPlay = (item: EternityAudioItem, queue: EternityAudioItem[]) => {
     if (currentAudio?.id === item.id) {
       togglePlayPause();
     } else {
-      void playAudioItem(item, queue);
+      void playAudioItem(item, queue.filter((a) => Boolean(a.hasLocalBlob || a.audioUrl)));
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* Hidden File Pickers */}
-      <input
-        ref={folderInputRef}
-        type="file"
-        multiple
-        accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac,.opus"
-        onChange={(e) => void handleBatchAudioUpload(e.target.files, activeTab)}
-        className="hidden"
-        {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
-      />
-      <input
-        ref={multiFilesInputRef}
-        type="file"
-        multiple
-        accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac,.opus"
-        onChange={(e) => void handleBatchAudioUpload(e.target.files, activeTab)}
-        className="hidden"
-      />
-      <input
-        ref={targetFolderInputRef}
-        type="file"
-        multiple
-        accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac,.opus"
-        onChange={(e) => {
-          if (!targetFolderUploadName) return;
-          void handleBatchAudioUpload(e.target.files, activeTab, targetFolderUploadName);
-          setTargetFolderUploadName(null);
-        }}
-        className="hidden"
-      />
-
       {/* Compact Header */}
-      <section className="rounded-2xl border border-rule bg-sheet p-5 sm:p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-          <div className="space-y-1">
-            <p className="text-[11px] uppercase tracking-[0.18em] text-saffron font-medium">
-              Аудиоплеер · Офлайн-хранилище
-            </p>
-            <h1 className="font-display text-3xl sm:text-4xl font-semibold leading-tight text-ink">
-              Моя музыка, Киртан и Лекции
-            </h1>
-            <p className="text-xs sm:text-sm text-graphite leading-relaxed max-w-2xl">
-              Создавайте свои папки, подписывайте их и загружайте файлы прямо с телефона. Записи играют подряд друг за другом офлайн.
-            </p>
-          </div>
-          <span className="text-xs font-mono-tabular text-graphite shrink-0">
-            Всего записей: <strong className="text-ink">{audioItems.length}</strong>
-          </span>
-        </div>
-
-        {/* Dedicated Separate Section Tabs */}
-        <nav aria-label="Разделы аудио" className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 pt-1">
-          {TABS.map((t) => {
-            const active = activeTab === t.id;
-            const Icon = t.id === 'user' ? Music : t.id === 'kirtan' ? Headphones : t.id === 'lectures' ? Mic : Headphones;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setActiveTab(t.id)}
-                className={`inline-flex items-center justify-center sm:justify-start gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-saffron-solid text-on-accent border-transparent shadow-sm'
-                    : 'bg-paper text-ink border-rule hover:bg-sand'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{t.label}</span>
-                <span className={`font-mono-tabular text-[11px] ${active ? 'opacity-90' : 'text-graphite'}`}>
-                  {tabCounts[t.id]}
-                </span>
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Action Bar with Custom Folder Creation */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-rule">
-          <button
-            type="button"
-            onClick={() => {
-              setNewCustomFolderName('');
-              setCustomFolderFiles([]);
-              setNewCustomFolderSection(currentTabMeta.targetSection);
-              setCustomFolderModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover cursor-pointer shadow-sm"
-          >
-            <FolderPlus className="w-4 h-4" />
-            + Создать свою папку
-          </button>
-
-          <button
-            type="button"
-            disabled={importing}
-            onClick={() => folderInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-sand text-ink rounded-lg hover:bg-rule disabled:opacity-60 cursor-pointer"
-          >
-            {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderUp className="w-3.5 h-3.5 text-saffron" />}
-            Загрузить папку
-          </button>
-
-          <button
-            type="button"
-            disabled={importing}
-            onClick={() => multiFilesInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-sand text-ink rounded-lg hover:bg-rule disabled:opacity-60 cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5 text-saffron" />
-            Выбрать файлы MP3
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTelegramOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#229ED9] text-white rounded-lg hover:opacity-90 cursor-pointer"
-          >
-            <Send className="w-3.5 h-3.5" />
-            Из Telegram
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openModalPreset('url')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-paper border border-rule text-ink rounded-lg hover:bg-sand cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5 text-saffron" />
-            По ссылке
-          </button>
-
-          {playableVisible.length > 0 && (
+      <section className="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-4">
+        <div className="min-w-0">
+          {activeFolder ? (
             <button
               type="button"
-              onClick={() => void playAudioItem(playableVisible[0], playableVisible)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-solid text-on-accent rounded-lg hover:opacity-90 cursor-pointer ml-auto"
+              onClick={() => setSelectedFolderKey(null)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-saffron hover:underline mb-1 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Все папки
+            </button>
+          ) : (
+            <p className="text-[11px] uppercase tracking-[0.16em] text-saffron font-medium">
+              Аудио · Папки и музыка
+            </p>
+          )}
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-ink leading-tight truncate">
+            {activeFolder ? activeFolder.name : 'Аудио'}
+          </h1>
+          <p className="text-xs text-graphite mt-0.5">
+            {activeFolder
+              ? `${activeFolder.sectionLabel} · записей: ${activeFolder.items.length}`
+              : `Папок: ${folders.length} · доступно для прослушивания: ${displayedTracks.length}`}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {playableDisplayed.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void playAudioItem(playableDisplayed[0], playableDisplayed)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-saffron-solid text-on-accent rounded-xl hover:bg-saffron-hover cursor-pointer"
             >
               <Play className="w-3.5 h-3.5" />
-              Слушать всё ({playableVisible.length})
+              Слушать ({playableDisplayed.length})
             </button>
           )}
+          <button
+            type="button"
+            onClick={onOpenAudioSettings}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-sand text-ink hover:bg-rule rounded-xl cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5 text-saffron" />
+            Настройки аудио
+          </button>
         </div>
-
-        {importing && (
-          <div className="flex items-center gap-2 text-xs text-saffron font-medium pt-1">
-            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-            <span className="truncate">{importProgress}</span>
-          </div>
-        )}
       </section>
 
-      {/* Vertical Column Playlists (Grouped by Folder) */}
-      {visibleItems.length === 0 ? (
-        <div className="py-14 px-5 text-center space-y-3 border border-dashed border-rule rounded-2xl bg-sheet/70">
-          <Music className="w-9 h-9 text-saffron mx-auto" />
-          <p className="font-display text-2xl font-semibold text-ink">
-            Раздел «{currentTabMeta.label}» пока пуст
-          </p>
-          <p className="text-xs sm:text-sm text-graphite max-w-md mx-auto leading-relaxed">
-            Создайте свою папку или загрузите MP3-файлы прямо с телефона. Они выстроятся удобным списком и будут играть офлайн.
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                setNewCustomFolderName('');
-                setCustomFolderFiles([]);
-                setNewCustomFolderSection(currentTabMeta.targetSection);
-                setCustomFolderModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover cursor-pointer"
-            >
-              <FolderPlus className="w-4 h-4" />
-              Создать свою папку
-            </button>
-            <button
-              type="button"
-              onClick={() => multiFilesInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium bg-sand text-ink rounded-lg hover:bg-rule cursor-pointer"
-            >
-              <Upload className="w-4 h-4 text-saffron" />
-              Выбрать файлы MP3
-            </button>
-            <button
-              type="button"
-              onClick={() => setTelegramOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold bg-[#229ED9] text-white rounded-lg hover:opacity-90 cursor-pointer"
-            >
-              <Send className="w-4 h-4" />
-              Скачать из Telegram
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="space-y-5">
-          {groupedItems.map(({ folder, items }) => {
-            const folderPlayable = items.filter((a) => Boolean(a.hasLocalBlob || a.audioUrl));
-            return (
-              <section key={folder} className="rounded-2xl border border-rule bg-sheet overflow-hidden">
-                {/* Folder / Group Header with "+ Добавить файлы" button */}
-                <div className="px-4 py-3 sm:px-5 bg-sand/55 border-b border-rule flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <Music className="w-4 h-4 text-saffron shrink-0" />
-                    <h2 className="font-display text-xl sm:text-2xl font-semibold text-ink truncate">
-                      {folder}
-                    </h2>
-                    <span className="text-[11px] font-mono-tabular text-graphite shrink-0">
-                      ({items.length})
-                    </span>
-                  </div>
+      {/* Folders Column (Шрила Прабхупада, Лакшми Нараяна, Киртан + пользовательские папки из настроек) */}
+      {!activeFolder && (
+        <section aria-label="Папки с аудио" className="space-y-3">
+          {folders.length === 0 ? (
+            <div className="py-14 px-5 text-center space-y-3 border border-dashed border-rule rounded-2xl bg-sheet/70">
+              <Headphones className="w-10 h-10 text-saffron mx-auto" />
+              <p className="font-display text-2xl font-semibold text-ink">Папок пока нет</p>
+              <p className="text-xs sm:text-sm text-graphite max-w-md mx-auto">
+                Откройте меню ⋮ → «Аудио», чтобы создать свои папки и загрузить музыку.
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2.5">
+              {folders.map((folder) => {
+                const isActivePlaying =
+                  currentAudio &&
+                  isPlaying &&
+                  folder.items.some((i) => i.id === currentAudio.id);
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTargetFolderUploadName(folder);
-                        targetFolderInputRef.current?.click();
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-paper border border-rule text-ink rounded-lg hover:bg-sand cursor-pointer"
+                return (
+                  <article
+                    key={folder.key}
+                    onClick={() => setSelectedFolderKey(folder.key)}
+                    className={`group rounded-2xl border p-3.5 sm:p-4 flex items-center gap-3.5 transition-all cursor-pointer ${
+                      isActivePlaying
+                        ? 'bg-saffron/10 border-saffron shadow-sm'
+                        : 'bg-sheet border-rule hover:border-saffron/60 hover:bg-paper/70'
+                    }`}
+                  >
+                    <span
+                      className={`w-12 h-12 rounded-xl inline-flex items-center justify-center shrink-0 transition-colors ${
+                        isActivePlaying
+                          ? 'bg-saffron-solid text-on-accent'
+                          : 'bg-sand text-saffron group-hover:bg-saffron-solid group-hover:text-on-accent'
+                      }`}
                     >
-                      <Plus className="w-3 h-3 text-saffron" />
-                      Добавить файлы в папку
-                    </button>
+                      <Folder className="w-6 h-6" />
+                    </span>
 
-                    {folderPlayable.length > 0 && (
+                    <div className="min-w-0 flex-1">
+                      <h2 className="font-display text-xl font-semibold text-ink truncate leading-snug group-hover:text-saffron transition-colors">
+                        {folder.name}
+                      </h2>
+                      <p className="text-[11px] text-graphite truncate mt-0.5">
+                        {folder.sectionLabel} ·{' '}
+                        <span className="font-mono-tabular">
+                          {folder.items.length} {folder.items.length === 1 ? 'трек' : 'тр.'}
+                        </span>
+                      </p>
+                    </div>
+
+                    {folder.playableCount > 0 && (
                       <button
                         type="button"
-                        onClick={() => void playAudioItem(folderPlayable[0], folderPlayable)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover cursor-pointer"
+                        aria-label={`Слушать папку ${folder.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const playable = folder.items.filter((a) => Boolean(a.hasLocalBlob || a.audioUrl));
+                          if (playable.length > 0) void playAudioItem(playable[0], playable);
+                        }}
+                        className="w-10 h-10 rounded-full bg-sand text-saffron hover:bg-saffron-solid hover:text-on-accent inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                       >
-                        <Play className="w-3 h-3" />
-                        Слушать
+                        <Play className="w-4 h-4 ml-0.5" />
                       </button>
                     )}
-                  </div>
-                </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
-                {/* Vertical Column Track List */}
-                <div className="divide-y divide-rule">
-                  {items.map((item, idx) => {
-                    const isDirectPlayable = Boolean(item.hasLocalBlob || item.audioUrl);
-                    const active = currentAudio?.id === item.id;
-                    const highlighted = highlightId === item.id;
-                    const liked = isFavorited(bookmarks, 'audio', item.id);
+      {/* Music Track Column (vertical list of tracks of open folder, OR all playable music below folders) */}
+      {(activeFolder || displayedTracks.length > 0) && (
+        <section className="space-y-2.5">
+          {!activeFolder && (
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <h2 className="text-xs uppercase tracking-[0.14em] text-graphite font-semibold">
+                Музыка ({displayedTracks.length})
+              </h2>
+            </div>
+          )}
 
-                    return (
-                      <article
-                        key={item.id}
-                        className={`px-3.5 py-3 sm:px-5 sm:py-3.5 flex items-center gap-3 transition-colors ${
-                          highlighted ? 'bg-sand/85' : active ? 'bg-saffron/8' : 'hover:bg-paper/60'
+          {displayedTracks.length === 0 ? (
+            <div className="py-10 px-4 text-center space-y-2.5 border border-dashed border-rule rounded-2xl bg-sheet/60">
+              <Music className="w-8 h-8 text-saffron mx-auto" />
+              <p className="text-sm font-semibold text-ink">Эта папка пока пуста</p>
+              <p className="text-xs text-graphite">
+                Нажмите «Настройки аудио», чтобы добавить MP3-файлы или скачать музыку из Telegram в эту папку.
+              </p>
+              <button
+                type="button"
+                onClick={onOpenAudioSettings}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover cursor-pointer"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                Добавить музыку
+              </button>
+            </div>
+          ) : (
+            <div className="divide-y divide-rule rounded-2xl border border-rule bg-sheet overflow-hidden">
+              {displayedTracks.map((item, idx) => {
+                const isDirectPlayable = Boolean(item.hasLocalBlob || item.audioUrl);
+                const active = currentAudio?.id === item.id;
+                const highlighted = highlightId === item.id;
+                const liked = isFavorited(bookmarks, 'audio', item.id);
+
+                return (
+                  <article
+                    key={item.id}
+                    className={`px-3.5 py-3 sm:px-5 flex items-center gap-3 transition-colors ${
+                      highlighted ? 'bg-sand/85' : active ? 'bg-saffron/10' : 'hover:bg-paper/60'
+                    }`}
+                  >
+                    {isDirectPlayable ? (
+                      <button
+                        type="button"
+                        onClick={() => handleRowPlay(item, displayedTracks)}
+                        aria-label={active && isPlaying ? `Пауза: ${item.title}` : `Воспроизвести: ${item.title}`}
+                        className={`w-10 h-10 rounded-full inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-saffron-solid text-on-accent'
+                            : 'bg-sand text-saffron hover:bg-saffron-solid hover:text-on-accent'
                         }`}
                       >
-                        {isDirectPlayable ? (
-                          <button
-                            type="button"
-                            onClick={() => handleRowPlay(item, items)}
-                            aria-label={active && isPlaying ? `Пауза: ${item.title}` : `Воспроизвести: ${item.title}`}
-                            className={`w-10 h-10 rounded-full inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-saffron-solid text-on-accent'
-                                : 'bg-sand text-saffron hover:bg-saffron-solid hover:text-on-accent'
-                            }`}
-                          >
-                            {active && isPlaying ? (
-                              <Pause className="w-4 h-4" />
-                            ) : (
-                              <Play className="w-4 h-4 ml-0.5" />
-                            )}
-                          </button>
-                        ) : (
-                          <span className="w-10 h-10 rounded-full bg-sand text-graphite inline-flex items-center justify-center shrink-0 text-xs font-mono-tabular">
-                            {idx + 1}
-                          </span>
-                        )}
+                        {active && isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+                      </button>
+                    ) : (
+                      <span className="w-10 h-10 rounded-full bg-sand text-graphite inline-flex items-center justify-center shrink-0 text-xs font-mono-tabular">
+                        {idx + 1}
+                      </span>
+                    )}
 
-                        <button
-                          type="button"
-                          onClick={() => isDirectPlayable && handleRowPlay(item, items)}
-                          className={`min-w-0 flex-1 text-left ${isDirectPlayable ? 'cursor-pointer' : 'cursor-default'}`}
-                        >
-                          <h3 className={`text-sm sm:text-base font-semibold truncate ${active ? 'text-saffron' : 'text-ink'}`}>
-                            {item.title}
-                          </h3>
-                          <p className="text-[11px] text-graphite truncate flex items-center gap-1.5">
-                            <span>{idx + 1}.</span>
-                            <span>{item.artistOrSpeaker}</span>
+                    <button
+                      type="button"
+                      onClick={() => isDirectPlayable && handleRowPlay(item, displayedTracks)}
+                      className={`min-w-0 flex-1 text-left ${isDirectPlayable ? 'cursor-pointer' : 'cursor-default'}`}
+                    >
+                      <h3 className={`text-sm sm:text-base font-semibold truncate ${active ? 'text-saffron' : 'text-ink'}`}>
+                        {item.title}
+                      </h3>
+                      <p className="text-[11px] text-graphite truncate flex items-center gap-1.5">
+                        <span>{item.artistOrSpeaker}</span>
+                        <span>·</span>
+                        <span className="font-mono-tabular">{item.durationLabel}</span>
+                        {item.series && !activeFolder && (
+                          <>
                             <span>·</span>
-                            <span className="font-mono-tabular">{item.durationLabel}</span>
-                            {item.hasLocalBlob && (
-                              <span className="text-teal font-medium">· Офлайн</span>
-                            )}
-                          </p>
-                        </button>
+                            <span className="truncate">{item.series}</span>
+                          </>
+                        )}
+                        {item.hasLocalBlob && <span className="text-teal font-medium">· Офлайн</span>}
+                      </p>
+                    </button>
 
-                        <div className="flex items-center gap-1 shrink-0">
-                          {item.sourcePageUrl && (
-                            <a
-                              href={item.sourcePageUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              aria-label="Открыть источник MP3"
-                              className="p-2 rounded-lg text-graphite hover:text-saffron hover:bg-sand"
-                            >
-                              <ExternalLink className="w-4 h-4" />
-                            </a>
-                          )}
-
-                          <button
-                            type="button"
-                            aria-label={liked ? 'Убрать из избранного' : 'Добавить в избранное'}
-                            onClick={() => {
-                              void toggleBookmark(favKey('audio', item.id));
-                              onNotify(liked ? 'Убрано из избранного.' : 'Добавлено в «Избранное → Музыка».');
-                            }}
-                            className={`p-2 rounded-lg transition-colors cursor-pointer ${
-                              liked
-                                ? 'text-maroon bg-sand'
-                                : 'text-graphite hover:text-maroon hover:bg-sand'
-                            }`}
-                          >
-                            <Heart className="w-4 h-4" fill={liked ? 'currentColor' : 'none'} />
-                          </button>
-
-                          {item.isUserAdded && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void deleteUserAudio(item.id);
-                                onNotify('Аудиозапись удалена.');
-                              }}
-                              aria-label={`Удалить ${item.title}`}
-                              className="p-2 text-graphite hover:text-maroon hover:bg-sand rounded-lg transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              </section>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Modal: Create Custom Folder and Upload Files */}
-      {customFolderModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Создать свою папку"
-        >
-          <div className="w-full max-w-lg rounded-2xl bg-sheet border border-rule p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="font-display text-2xl sm:text-3xl font-semibold text-ink">Создать свою папку</h2>
-                <p className="text-xs text-graphite mt-0.5">
-                  Придумайте название папки и выберите аудиофайлы с телефона.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Закрыть окно"
-                onClick={() => setCustomFolderModalOpen(false)}
-                className="w-9 h-9 rounded-lg inline-flex items-center justify-center text-graphite hover:bg-sand cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {item.sourcePageUrl && (
+                        <a
+                          href={item.sourcePageUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label="Открыть источник"
+                          className="p-2 rounded-lg text-graphite hover:text-saffron hover:bg-sand"
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={liked ? 'Убрать из избранного' : 'Добавить в избранное'}
+                        onClick={() => {
+                          void toggleBookmark(favKey('audio', item.id));
+                          onNotify(liked ? 'Убрано из избранного.' : 'Добавлено в «Избранное».');
+                        }}
+                        className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                          liked ? 'text-maroon bg-sand' : 'text-graphite hover:text-maroon hover:bg-sand'
+                        }`}
+                      >
+                        <Heart className="w-4 h-4" fill={liked ? 'currentColor' : 'none'} />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
-
-            <form onSubmit={(e) => void handleCreateCustomFolderSubmit(e)} className="space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-ink">Название папки / альбома</label>
-                <input
-                  type="text"
-                  required
-                  value={newCustomFolderName}
-                  onChange={(e) => setNewCustomFolderName(e.target.value)}
-                  placeholder="например, Мои любимые лекции или Киртаны 2027"
-                  className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-ink">Раздел в приложении</label>
-                <select
-                  value={newCustomFolderSection}
-                  onChange={(e) => setNewCustomFolderSection(e.target.value as AudioSection)}
-                  className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink cursor-pointer"
-                >
-                  <option value="user">Моя музыка</option>
-                  <option value="kirtan">Киртан</option>
-                  <option value="lectures">Лекции</option>
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-ink">Выберите аудиофайлы (.mp3, .wav, .m4a)</label>
-                <input
-                  ref={customFolderInputRef}
-                  type="file"
-                  multiple
-                  required
-                  accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac"
-                  onChange={(e) => {
-                    const files = e.target.files ? Array.from(e.target.files) : [];
-                    setCustomFolderFiles(files);
-                  }}
-                  className="block w-full text-sm text-graphite file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-medium file:bg-sand file:text-saffron hover:file:bg-rule cursor-pointer"
-                />
-                {customFolderFiles.length > 0 && (
-                  <p className="text-[11px] text-teal font-medium pt-1">
-                    Выбрано файлов: {customFolderFiles.length}
-                  </p>
-                )}
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setCustomFolderModalOpen(false)}
-                  className="px-4 py-2 text-sm text-graphite hover:bg-sand rounded-lg cursor-pointer"
-                >
-                  Отмена
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 text-sm font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover cursor-pointer"
-                >
-                  Создать папку и загрузить
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+          )}
+        </section>
       )}
-
-      {/* Modal: Add Single Audio File or Link */}
-      {modalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Добавить аудиозапись"
-        >
-          <div className="w-full max-w-lg rounded-2xl bg-sheet border border-rule p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="font-display text-2xl sm:text-3xl font-semibold text-ink">Добавить аудио</h2>
-                <p className="text-xs text-graphite mt-0.5">
-                  Сохранится офлайн в выбранный раздел.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Закрыть окно"
-                onClick={() => setModalOpen(false)}
-                className="w-9 h-9 rounded-lg inline-flex items-center justify-center text-graphite hover:bg-sand cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex border-b border-rule text-xs sm:text-sm font-medium">
-              <button
-                type="button"
-                onClick={() => setAddMode('file')}
-                className={`px-4 py-2 border-b-2 cursor-pointer ${
-                  addMode === 'file' ? 'border-saffron text-saffron' : 'border-transparent text-graphite'
-                }`}
-              >
-                Файл MP3 (офлайн)
-              </button>
-              <button
-                type="button"
-                onClick={() => setAddMode('url')}
-                className={`px-4 py-2 border-b-2 cursor-pointer ${
-                  addMode === 'url' ? 'border-saffron text-saffron' : 'border-transparent text-graphite'
-                }`}
-              >
-                Прямая ссылка
-              </button>
-            </div>
-
-            <form onSubmit={(e) => void handleSaveModal(e)} className="space-y-3.5">
-              {addMode === 'file' ? (
-                <input
-                  ref={singleFileRef}
-                  type="file"
-                  accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0] || null;
-                    setSelectedFile(f);
-                    if (f && !title.trim()) setTitle(cleanTrackTitle(f.name));
-                  }}
-                  className="block w-full text-sm text-graphite file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-medium file:bg-sand file:text-saffron"
-                />
-              ) : (
-                <input
-                  type="url"
-                  required
-                  value={audioUrl}
-                  onChange={(e) => setAudioUrl(e.target.value)}
-                  placeholder="https://example.org/song.mp3"
-                  className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
-                />
-              )}
-
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Название мелодии или лекции"
-                className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
-              />
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <select
-                  value={section}
-                  onChange={(e) => setSection(e.target.value as AudioSection)}
-                  className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
-                >
-                  <option value="user">Моя музыка</option>
-                  <option value="kirtan">Киртан</option>
-                  <option value="lectures">Лекции</option>
-                </select>
-                <input
-                  type="text"
-                  value={series}
-                  onChange={(e) => setSeries(e.target.value)}
-                  placeholder="Папка / альбом"
-                  className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
-                />
-              </div>
-
-              <input
-                type="text"
-                value={speaker}
-                onChange={(e) => setSpeaker(e.target.value)}
-                placeholder="Исполнитель или лектор"
-                className="w-full px-3.5 py-2.5 text-sm bg-paper border border-rule rounded-lg text-ink"
-              />
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 text-sm text-graphite hover:bg-sand rounded-lg cursor-pointer"
-                >
-                  Отмена
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-5 py-2 text-sm font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover disabled:opacity-60 cursor-pointer"
-                >
-                  {saving ? 'Сохранение…' : 'Сохранить'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-      <TelegramImportModal
-        open={telegramOpen}
-        kind="audio"
-        onClose={() => setTelegramOpen(false)}
-        onNotify={onNotify}
-        onImportFile={async (file, meta) => {
-          const saved = await addUserAudioFile(file, {
-            title: meta.title || cleanTrackTitle(file.name),
-            artistOrSpeaker: meta.authorOrArtist || 'Telegram',
-            series: meta.channelName ? `Telegram · ${meta.channelName}` : 'Моя музыка',
-            section: 'user',
-            description: `Загружено из Telegram (${meta.channelName || 'Telegram'}) · сохранено офлайн.`,
-          });
-          if (saved) {
-            setActiveTab('user');
-            return true;
-          }
-          return false;
-        }}
-      />
     </div>
   );
 }
