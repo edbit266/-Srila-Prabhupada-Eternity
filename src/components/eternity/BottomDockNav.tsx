@@ -7,8 +7,8 @@ import {
   Globe,
   Headphones,
   Home,
-  Image as ImageIcon,
   Landmark,
+  Mic,
   Pin,
   Search,
   Sparkles,
@@ -22,16 +22,21 @@ interface BottomDockNavProps {
   activeTab: EternityTab;
   onSelectTab: (tab: EternityTab) => void;
   onNavigateToHit: (tab: EternityTab, targetId: string) => void;
+  onOpenVoiceAssistant: () => void;
 }
 
-const NAV_ITEMS: { id: EternityTab; label: string; icon: typeof BookOpen }[] = [
-  { id: 'home', label: 'Домой', icon: Home },
-  { id: 'books', label: 'Книги', icon: BookOpen },
-  { id: 'audio', label: 'Аудио', icon: Headphones },
-  { id: 'lakshmi', label: 'Мантры', icon: Sparkles },
-  { id: 'documents', label: 'Файлы', icon: FileText },
-  { id: 'images', label: 'Фото', icon: ImageIcon },
-  { id: 'history', label: 'История', icon: Landmark },
+type NavEntry =
+  | { kind: 'tab'; id: EternityTab; label: string; icon: typeof BookOpen }
+  | { kind: 'voice'; id: 'voice'; label: string; desktopLabel: string; icon: typeof Mic };
+
+const NAV_ITEMS: NavEntry[] = [
+  { kind: 'tab', id: 'home', label: 'Домой', icon: Home },
+  { kind: 'tab', id: 'books', label: 'Книги', icon: BookOpen },
+  { kind: 'tab', id: 'audio', label: 'Аудио', icon: Headphones },
+  { kind: 'tab', id: 'lakshmi', label: 'Мантры', icon: Sparkles },
+  { kind: 'tab', id: 'documents', label: 'Файлы', icon: FileText },
+  { kind: 'voice', id: 'voice', label: 'Голос', desktopLabel: 'Помощник', icon: Mic },
+  { kind: 'tab', id: 'history', label: 'История', icon: Landmark },
 ];
 
 function snippetAround(haystack: string, q: string): string {
@@ -44,7 +49,12 @@ function snippetAround(haystack: string, q: string): string {
   return `${start > 0 ? '…' : ''}${clean.slice(start, end)}${end < clean.length ? '…' : ''}`;
 }
 
-export function BottomDockNav({ activeTab, onSelectTab, onNavigateToHit }: BottomDockNavProps) {
+export function BottomDockNav({
+  activeTab,
+  onSelectTab,
+  onNavigateToHit,
+  onOpenVoiceAssistant,
+}: BottomDockNavProps) {
   const {
     books,
     audioItems,
@@ -486,6 +496,29 @@ export function BottomDockNav({ activeTab, onSelectTab, onNavigateToHit }: Botto
           <nav aria-label="Разделы приложения" className="grid grid-cols-7 gap-0 sm:gap-1 min-w-0">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
+              if (item.kind === 'voice') {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-label="Голосовой помощник"
+                    title="Голосовой помощник"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      onOpenVoiceAssistant();
+                    }}
+                    className="h-11 min-w-0 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer px-0 sm:px-1 text-saffron hover:bg-sand/70 font-semibold"
+                  >
+                    <Icon className="w-[17px] h-[17px] sm:w-4 sm:h-4 shrink-0" />
+                    <span className="sm:hidden text-[9px] min-[390px]:text-[10px] leading-none tracking-[-0.02em] whitespace-nowrap truncate max-w-full">
+                      {item.label}
+                    </span>
+                    <span className="hidden sm:inline text-[11px] leading-none whitespace-nowrap truncate max-w-full">
+                      {item.desktopLabel}
+                    </span>
+                  </button>
+                );
+              }
               const active = activeTab === item.id;
               return (
                 <button

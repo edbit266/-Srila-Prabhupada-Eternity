@@ -17,6 +17,12 @@ import { UpdateModal } from './components/eternity/UpdateModal';
 import { GreetingAudioManager } from './components/eternity/GreetingAudioManager';
 import { FullscreenAudioPlayer } from './components/eternity/FullscreenAudioPlayer';
 import { ThemesModal } from './components/eternity/ThemesModal';
+import { TelegramGroupModal } from './components/eternity/TelegramGroupModal';
+import { AlertsModal } from './components/eternity/AlertsModal';
+import { TelegramNotifierManager } from './components/eternity/TelegramNotifierManager';
+import { VaishnavaCalendarModal } from './components/eternity/VaishnavaCalendarModal';
+import { CalendarNotifierManager } from './components/eternity/CalendarNotifierManager';
+import { VoiceAssistantModal } from './components/eternity/VoiceAssistantModal';
 import { EternityProvider, useEternity } from './context/EternityContext';
 import type { EternityTab } from './types/eternity';
 
@@ -25,6 +31,10 @@ function EternityShell() {
   const [activeTab, setActiveTab] = useState<EternityTab>('home');
   const [updateOpen, setUpdateOpen] = useState(false);
   const [themesOpen, setThemesOpen] = useState(false);
+  const [tgGroupOpen, setTgGroupOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
   const [audioPlayerOpen, setAudioPlayerOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [pendingTarget, setPendingTarget] = useState<{ tab: EternityTab; id: string } | null>(null);
@@ -91,6 +101,9 @@ function EternityShell() {
         onSelectTab={handleSelectTab}
         onOpenUpdates={() => setUpdateOpen(true)}
         onOpenThemes={() => setThemesOpen(true)}
+        onOpenTelegramGroup={() => setTgGroupOpen(true)}
+        onOpenAlerts={() => setAlertsOpen(true)}
+        onOpenCalendar={() => setCalendarOpen(true)}
       />
       <OfflineBanner />
 
@@ -162,13 +175,40 @@ function EternityShell() {
 
       <AudioPlayerBar onOpenFullscreen={() => setAudioPlayerOpen(true)} />
       <GreetingAudioManager />
+      <TelegramNotifierManager />
+      <CalendarNotifierManager onOpenCalendar={() => setCalendarOpen(true)} />
       <BottomDockNav
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
         onNavigateToHit={handleNavigateToHit}
+        onOpenVoiceAssistant={() => setVoiceOpen(true)}
       />
       <UpdateModal open={updateOpen} onClose={() => setUpdateOpen(false)} onNotify={notify} />
       <ThemesModal open={themesOpen} onClose={() => setThemesOpen(false)} onNotify={notify} />
+      <TelegramGroupModal
+        open={tgGroupOpen}
+        onClose={() => setTgGroupOpen(false)}
+        onOpenAlerts={() => setAlertsOpen(true)}
+        onNotify={notify}
+      />
+      <AlertsModal open={alertsOpen} onClose={() => setAlertsOpen(false)} onNotify={notify} />
+      <VaishnavaCalendarModal
+        open={calendarOpen}
+        onClose={() => setCalendarOpen(false)}
+        onOpenAlerts={() => setAlertsOpen(true)}
+        onNotify={notify}
+      />
+      <VoiceAssistantModal
+        open={voiceOpen}
+        onClose={() => setVoiceOpen(false)}
+        onNavigateToHit={handleNavigateToHit}
+        onSelectTab={handleSelectTab}
+        onOpenCalendar={() => setCalendarOpen(true)}
+        onOpenThemes={() => setThemesOpen(true)}
+        onOpenTelegramGroup={() => setTgGroupOpen(true)}
+        onOpenAlerts={() => setAlertsOpen(true)}
+        onNotify={notify}
+      />
       <FullscreenAudioPlayer
         open={audioPlayerOpen}
         onClose={() => setAudioPlayerOpen(false)}

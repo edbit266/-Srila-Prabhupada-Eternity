@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { Heart, LogIn, LogOut, Moon, MoreVertical, Palette, RefreshCw, Sun } from 'lucide-react';
+import { Bell, CalendarDays, ExternalLink, Heart, Image as ImageIcon, LogIn, LogOut, Moon, MoreVertical, Palette, RefreshCw, Send, Sun } from 'lucide-react';
 import { useEternity } from '../context/EternityContext';
 import { getVedicThemeMeta } from '../lib/vedicThemes';
+import { loadCalendarSettings, subscribeCalendarSettings, type CalendarSettings } from '../lib/vaishnavaCalendar';
+import {
+  getAlertSoundMeta,
+  loadTelegramGroupSettings,
+  loadUnreadTelegramCount,
+  normalizeTelegramOpenUrl,
+  saveUnreadTelegramCount,
+  subscribeTelegramSettings,
+  type TelegramGroupSettings,
+} from '../lib/vedicAlerts';
 import type { EternityTab } from '../types/eternity';
 
 interface HeaderProps {
@@ -9,6 +19,9 @@ interface HeaderProps {
   onSelectTab: (tab: EternityTab) => void;
   onOpenUpdates: () => void;
   onOpenThemes: () => void;
+  onOpenTelegramGroup: () => void;
+  onOpenAlerts: () => void;
+  onOpenCalendar: () => void;
 }
 
 const TAB_TITLES: Record<EternityTab, string> = {
@@ -22,9 +35,20 @@ const TAB_TITLES: Record<EternityTab, string> = {
   favorites: 'Избранное и Моя музыка',
 };
 
-export function Header({ activeTab, onSelectTab, onOpenUpdates, onOpenThemes }: HeaderProps) {
-  const { user, isSigningIn, signIn, signOutUser, theme, toggleTheme, vedicTheme, bookmarks, audioItems } = useEternity();
+export function Header({
+  activeTab,
+  onSelectTab,
+  onOpenUpdates,
+  onOpenThemes,
+  onOpenTelegramGroup,
+  onOpenAlerts,
+  onOpenCalendar,
+}: HeaderProps) {
+  const { user, isSigningIn, signIn, signOutUser, theme, toggleTheme, vedicTheme, bookmarks, audioItems, images } = useEternity();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [tgSettings, setTgSettings] = useState<TelegramGroupSettings>(() => loadTelegramGroupSettings());
+  const [calSettings, setCalSettings] = useState<CalendarSettings>(() => loadCalendarSettings());
+  const [unreadTg, setUnreadTg] = useState<number>(() => loadUnreadTelegramCount());
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const favCount =
@@ -32,6 +56,23 @@ export function Header({ activeTab, onSelectTab, onOpenUpdates, onOpenThemes }: 
     audioItems.filter((a) => a.isUserAdded && !bookmarks.includes(`audio:${a.id}`)).length;
 
   const currentThemeMeta = getVedicThemeMeta(vedicTheme);
+  const safeGroupUrl = normalizeTelegramOpenUrl(tgSettings.groupUrl);
+  const activeSoundMeta = getAlertSoundMeta(tgSettings.soundId);
+
+  useEffect(() => {
+    const unsubSettings = subscribeTelegramSettings((next) => setTgSettings(next));
+    const unsubCal = subscribeCalendarSettings((next) => setCalSettings(next));
+    const onUnread = (e: Event) => {
+      const custom = e as CustomEvent<number>;
+      setUnreadTg(typeof custom.detail === 'number' ? custom.detail : loadUnreadTelegramCount());
+    };
+    window.addEventListener('et-telegram-unread-changed', onUnread);
+    return () => {
+      unsubSettings();
+      unsubCal();
+      window.removeEventListener('et-telegram-unread-changed', onUnread);
+    };
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -62,24 +103,29 @@ export function Header({ activeTab, onSelectTab, onOpenUpdates, onOpenThemes }: 
             <button
               type="button"
               onClick={() => setMenuOpen((prev) => !prev)}
-              aria-label="Открыть меню"
+              aria-label={unreadTg > 0 ? `Открыть меню (новых сообщений в Telegram: ${unreadTg})` : 'Открыть меню'}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               title="Меню"
-              className={`w-10 h-10 sm:w-9 sm:h-9 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+              className={`relative w-10 h-10 sm:w-9 sm:h-9 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                 menuOpen ? 'bg-saffron-solid text-on-accent' : 'text-ink hover:bg-sand'
               }`}
             >
               <MoreVertical className="w-5 h-5" />
+              {unreadTg > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#229ED9] text-white text-[10px] font-bold font-mono-tabular inline-flex items-center justify-center shadow-sm">
+                  {unreadTg}
+                </span>
+              )}
             </button>
 
             {menuOpen && (
               <div
                 role="menu"
                 aria-label="Главное меню"
-                className="absolute left-0 top-full mt-2 w-60 rounded-2xl bg-sheet border border-rule shadow-2xl py-2 z-50 overflow-hidden"
+                className="absolute left-0 top-full mt-2 w-72 max-w-[calc(100vw-20px)] rounded-2xl bg-sheet border border-rule shadow-2xl py-2 z-50 overflow-hidden"
               >
-                {/* FIRST ITEM: Темы */}
+                {/* 1. FIRST ITEM: Темы */}
                 <button
                   type="button"
                   role="menuitem"
@@ -89,16 +135,118 @@ export function Header({ activeTab, onSelectTab, onOpenUpdates, onOpenThemes }: 
                   }}
                   className="w-full px-4 py-3 text-left flex items-center gap-3 hover:bg-sand transition-colors cursor-pointer"
                 >
-                  <span className="w-8 h-8 rounded-lg bg-saffron-solid text-on-accent inline-flex items-center justify-center shrink-0">
+                  <span className="w-9 h-9 rounded-lg bg-saffron-solid text-on-accent inline-flex items-center justify-center shrink-0">
                     <Palette className="w-4 h-4" />
                   </span>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold text-ink leading-tight">Темы</p>
                     <p className="text-[11px] text-graphite truncate mt-0.5">{currentThemeMeta.name}</p>
                   </div>
                 </button>
 
-                <div className="my-1 border-t border-rule" />
+                {/* 2. Telegram-группа + direct Open button */}
+                <div className="px-4 py-2.5 flex items-center gap-2.5 hover:bg-sand/60 transition-colors">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenTelegramGroup();
+                    }}
+                    className="flex-1 min-w-0 text-left flex items-center gap-3 cursor-pointer"
+                  >
+                    <span className="w-9 h-9 rounded-lg bg-[#229ED9] text-white inline-flex items-center justify-center shrink-0 relative">
+                      <Send className="w-4 h-4" />
+                      {unreadTg > 0 && (
+                        <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-maroon-solid text-white text-[9px] font-bold font-mono-tabular inline-flex items-center justify-center">
+                          {unreadTg}
+                        </span>
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-ink leading-tight">Telegram</p>
+                      <p className="text-[11px] text-graphite truncate mt-0.5">
+                        {tgSettings.groupTitle || (safeGroupUrl ? safeGroupUrl.replace(/^https:\/\//, '') : 'Добавить ссылку на группу')}
+                      </p>
+                    </div>
+                  </button>
+
+                  {safeGroupUrl && (
+                    <a
+                      href={safeGroupUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => {
+                        saveUnreadTelegramCount(0);
+                        setMenuOpen(false);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-[#229ED9] text-white rounded-lg hover:opacity-90 whitespace-nowrap shrink-0"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Открыть
+                    </a>
+                  )}
+                </div>
+
+                {/* 3. Оповещения (Vedic bell melodies submenu) */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenAlerts();
+                  }}
+                  className="w-full px-4 py-2.5 text-left flex items-center gap-3 hover:bg-sand transition-colors cursor-pointer"
+                >
+                  <span className="w-9 h-9 rounded-lg bg-sand text-saffron inline-flex items-center justify-center shrink-0">
+                    <Bell className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-ink leading-tight">Оповещения</p>
+                    <p className="text-[11px] text-graphite truncate mt-0.5">
+                      {tgSettings.alertsEnabled ? activeSoundMeta.name : 'Выключены'}
+                    </p>
+                  </div>
+                </button>
+
+                {/* 4. Вайшнавский календарь */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenCalendar();
+                  }}
+                  className="w-full px-4 py-2.5 text-left flex items-center gap-3 hover:bg-sand transition-colors cursor-pointer"
+                >
+                  <span className="w-9 h-9 rounded-lg bg-amber-500 text-white inline-flex items-center justify-center shrink-0">
+                    <CalendarDays className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-ink leading-tight">Календарь</p>
+                    <p className="text-[11px] text-graphite truncate mt-0.5">
+                      Экадаши и праздники · {calSettings.city}
+                    </p>
+                  </div>
+                </button>
+
+                <div className="my-1.5 border-t border-rule" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onSelectTab('images');
+                  }}
+                  className="w-full px-4 py-2.5 text-left flex items-center gap-3 text-sm text-ink hover:bg-sand transition-colors cursor-pointer"
+                >
+                  <ImageIcon className="w-4 h-4 text-teal shrink-0" />
+                  <span className="truncate">Фото</span>
+                  {images.length > 0 && (
+                    <span className="ml-auto text-xs font-mono-tabular text-graphite">{images.length}</span>
+                  )}
+                </button>
 
                 <button
                   type="button"

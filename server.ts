@@ -563,6 +563,323 @@ app.post('/api/telegram/inspect', async (req, res) => {
   }
 });
 
+app.post('/api/telegram/check-latest', async (req, res) => {
+  try {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 400) {
+      res.status(400).json({ error: 'Некорректная ссылка Telegram.' });
+      return;
+    }
+
+    const parsed = parseTelegramReference(rawUrl);
+    if (!parsed) {
+      res.status(400).json({
+        error: 'Автопроверка сообщений доступна для открытых групп и каналов (например, https://t.me/имя или @имя).',
+      });
+      return;
+    }
+
+    const targetUrl = `https://t.me/s/${parsed.channel}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    let response: Response;
+    try {
+      response = await fetch(targetUrl, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.8',
+        },
+        redirect: 'follow',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!response.ok) {
+      res.status(502).json({ error: 'Не удалось проверить обновления группы.' });
+      return;
+    }
+
+    const rawText = await response.text();
+    const html = rawText.length > MAX_TELEGRAM_HTML_BYTES ? rawText.slice(0, MAX_TELEGRAM_HTML_BYTES) : rawText;
+
+    const titleMatch =
+      html.match(/class="tgme_channel_info_header_title"[^>]*>([\s\S]*?)<\/div>/i) ||
+      html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i);
+    const channelTitle = titleMatch
+      ? decodeHtmlEntities(titleMatch[1]).replace(/\s*[–—-]\s*Telegram$/i, '').trim()
+      : `@${parsed.channel}`;
+
+    const recentMessages: Array<{
+      postId: string;
+      postNum: number;
+      postUrl: string;
+      text: string;
+      dateLabel?: string;
+    }> = [];
+
+    const postSplit = html.split(/(?=<div[^>]*class="[^"]*tgme_widget_message\s)/i);
+    for (const block of postSplit) {
+      const postMatch = block.match(/data-post="([a-zA-Z0-9_]{3,64}\/\d{1,12})"/i);
+      if (!postMatch) continue;
+      const postId = postMatch[1];
+      const numMatch = postId.match(/\/(\d+)$/);
+      const postNum = numMatch ? Number(numMatch[1]) : 0;
+      if (!postNum) continue;
+
+      const textMatch = block.match(/class="[^"]*tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+      const audioTitleMatch = block.match(/class="[^"]*tgme_widget_message_audio_title[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+      const docTitleMatch = block.match(/class="[^"]*tgme_widget_message_document_title[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+      const timeMatch = block.match(/<time[^>]*datetime="([^"]+)"[^>]*>([\s\S]*?)<\/time>/i);
+
+      let preview = '';
+      if (textMatch) {
+        preview = decodeHtmlEntities(textMatch[1]).slice(0, 160);
+      } else if (audioTitleMatch) {
+        preview = `Аудио: ${decodeHtmlEntities(audioTitleMatch[1]).slice(0, 130)}`;
+      } else if (docTitleMatch) {
+        preview = `Файл: ${decodeHtmlEntities(docTitleMatch[1]).slice(0, 130)}`;
+      } else {
+        preview = 'Новое сообщение или медиафайл';
+      }
+
+      recentMessages.push({
+        postId,
+        postNum,
+        postUrl: `https://t.me/${postId}`,
+        text: preview,
+        dateLabel: timeMatch ? decodeHtmlEntities(timeMatch[2]) : undefined,
+      });
+    }
+
+    recentMessages.sort((a, b) => b.postNum - a.postNum);
+    const latest = recentMessages[0] ?? null;
+
+    res.json({
+      channel: parsed.channel,
+      channelTitle,
+      channelUrl: `https://t.me/${parsed.channel}`,
+      isPrivateOrEmpty: recentMessages.length === 0,
+      latest,
+      recentMessages: recentMessages.slice(0, 6),
+    });
+  } catch (err) {
+    console.error('[POST /api/telegram/check-latest]', err);
+    res.status(500).json({ error: 'Не удалось получить последние сообщения Telegram.' });
+  }
+});
+
+function computeUtcOffsetHours(timezone: string | undefined, longitude: number): number {
+  if (timezone) {
+    try {
+      const now = new Date();
+      const fmt = new Intl.DateTimeFormat('en-US', {
+        timeZone: timezone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      });
+      const parts = fmt.formatToParts(now);
+      const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? '0');
+      const hour = get('hour') === 24 ? 0 : get('hour');
+      const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), hour, get('minute'), get('second'));
+      const diffHours = (asUtc - now.getTime()) / 3600000;
+      return Math.round(diffHours * 2) / 2;
+    } catch {
+      // fall through to longitude estimate
+    }
+  }
+  return Math.round(longitude / 15);
+}
+
+function normalizeCountryTerm(value: string): string {
+  const s = value.toLowerCase().trim().replace(/ё/g, 'е');
+  const aliases: Record<string, string[]> = {
+    россия: ['россия', 'рф', 'российская федерация', 'russia', 'russian federation'],
+    украина: ['украина', 'укр', 'ukraine'],
+    беларусь: ['беларусь', 'белоруссия', 'belarus'],
+    казахстан: ['казахстан', 'kazakhstan'],
+    узбекистан: ['узбекистан', 'uzbekistan'],
+    индия: ['индия', 'india'],
+    сша: ['сша', 'америка', 'соединенные штаты', 'usa', 'united states'],
+    великобритания: ['великобритания', 'англия', 'британ', 'uk', 'united kingdom'],
+    германия: ['германия', 'germany', 'deutschland'],
+    франция: ['франция', 'france'],
+    италия: ['италия', 'italy'],
+    испания: ['испания', 'spain'],
+    польша: ['польша', 'poland'],
+    чехия: ['чехия', 'czech', 'czechia'],
+    канада: ['канада', 'canada'],
+    израиль: ['израиль', 'israel'],
+    грузия: ['грузия', 'georgia'],
+    армения: ['армения', 'armenia'],
+    молдова: ['молдова', 'молдавия', 'moldova'],
+    киргизия: ['киргизия', 'кыргызстан', 'kyrgyzstan'],
+    турция: ['турция', 'turkey', 'türkiye'],
+    оаэ: ['оаэ', 'эмираты', 'uae', 'united arab emirates'],
+    болгария: ['болгария', 'bulgaria'],
+    латвия: ['латвия', 'latvia'],
+    литва: ['литва', 'lithuania'],
+    эстония: ['эстония', 'estonia'],
+    таиланд: ['таиланд', 'thailand'],
+    португалия: ['португалия', 'portugal'],
+    австрия: ['австрия', 'austria'],
+    швейцария: ['швейцария', 'switzerland'],
+    нидерланды: ['нидерланды', 'голландия', 'netherlands'],
+  };
+  for (const [canonical, list] of Object.entries(aliases)) {
+    if (list.some((alias) => s === alias || (s.length >= 3 && alias.includes(s)))) {
+      return canonical;
+    }
+  }
+  return s;
+}
+
+interface OpenMeteoGeoResult {
+  id?: number;
+  name: string;
+  country?: string;
+  country_code?: string;
+  admin1?: string;
+  latitude: number;
+  longitude: number;
+  timezone?: string;
+  population?: number;
+}
+
+async function queryOpenMeteo(cityName: string, language: 'ru' | 'en'): Promise<OpenMeteoGeoResult[]> {
+  const url = new URL('https://geocoding-api.open-meteo.com/v1/search');
+  url.searchParams.set('name', cityName);
+  url.searchParams.set('count', '25');
+  url.searchParams.set('language', language);
+  url.searchParams.set('format', 'json');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(url.toString(), { signal: controller.signal });
+    if (!response.ok) return [];
+    const data = (await response.json()) as { results?: OpenMeteoGeoResult[] };
+    return Array.isArray(data.results) ? data.results : [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.get('/api/calendar/geocode', async (req, res) => {
+  try {
+    let rawCity = typeof req.query.city === 'string' ? req.query.city.trim().slice(0, 80) : '';
+    let rawCountry = typeof req.query.country === 'string' ? req.query.country.trim().slice(0, 80) : '';
+
+    // Support user entering "City, Country" directly into the city field
+    if (rawCity.includes(',') && !rawCountry) {
+      const parts = rawCity.split(',').map((p) => p.trim()).filter(Boolean);
+      rawCity = parts[0] || '';
+      rawCountry = parts.slice(1).join(' ');
+    }
+
+    // Strip any unsafe/punctuation chars that break Open-Meteo search
+    const cleanCity = rawCity.replace(/[^\p{L}\p{N}\s'-]/gu, ' ').replace(/\s+/g, ' ').trim();
+    const cleanCountry = rawCountry.replace(/[^\p{L}\p{N}\s'-]/gu, ' ').replace(/\s+/g, ' ').trim();
+
+    if (!cleanCity || cleanCity.length < 2) {
+      res.status(400).json({ error: 'Введите название города (минимум 2 буквы).' });
+      return;
+    }
+
+    const ruResults = await queryOpenMeteo(cleanCity, 'ru');
+    let merged: OpenMeteoGeoResult[] = ruResults;
+
+    // Fallback to English search if Russian returned nothing
+    if (merged.length === 0) {
+      merged = await queryOpenMeteo(cleanCity, 'en');
+    }
+
+    // If still empty and city has a hyphen/space, try the first significant word
+    if (merged.length === 0 && /[\s-]/.test(cleanCity)) {
+      const firstWord = cleanCity.split(/[\s-]+/).find((w) => w.length >= 3);
+      if (firstWord) {
+        merged = await queryOpenMeteo(firstWord, 'ru');
+      }
+    }
+
+    const targetCountryNorm = cleanCountry ? normalizeCountryTerm(cleanCountry) : '';
+    const targetCountryLower = cleanCountry.toLowerCase().replace(/ё/g, 'е');
+
+    const scored = merged.map((r) => {
+      const rCountryRaw = (r.country || '').toLowerCase().replace(/ё/g, 'е');
+      const rCountryNorm = r.country ? normalizeCountryTerm(r.country) : '';
+      const rCityLower = (r.name || '').toLowerCase().replace(/ё/g, 'е');
+      const cityLower = cleanCity.toLowerCase().replace(/ё/g, 'е');
+
+      let countryMatch = false;
+      if (targetCountryLower) {
+        countryMatch =
+          rCountryNorm === targetCountryNorm ||
+          rCountryRaw.includes(targetCountryLower) ||
+          targetCountryLower.includes(rCountryRaw) && rCountryRaw.length >= 3;
+      }
+
+      const exactCity = rCityLower === cityLower ? 1 : 0;
+      const startsCity = rCityLower.startsWith(cityLower) ? 1 : 0;
+      const score =
+        (countryMatch ? 1000 : 0) +
+        exactCity * 200 +
+        startsCity * 80 +
+        Math.min(50, Math.log10((r.population || 1000) + 10) * 7);
+
+      return { r, countryMatch, score };
+    });
+
+    // If user explicitly specified a country and we found matches in that country, prefer them
+    const hasCountryMatches = targetCountryLower && scored.some((s) => s.countryMatch);
+    const pool = hasCountryMatches ? scored.filter((s) => s.countryMatch) : scored;
+
+    pool.sort((a, b) => b.score - a.score);
+
+    // Deduplicate identical rounded coordinates + name
+    const seen = new Set<string>();
+    const results: Array<{
+      city: string;
+      country: string;
+      admin1?: string;
+      lat: number;
+      lon: number;
+      utcOffsetHours: number;
+      timezone: string;
+    }> = [];
+
+    for (const item of pool) {
+      const r = item.r;
+      const key = `${r.name.toLowerCase()}|${(r.country || '').toLowerCase()}|${r.latitude.toFixed(1)}|${r.longitude.toFixed(1)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      results.push({
+        city: r.name,
+        country: r.country || cleanCountry || '',
+        admin1: r.admin1 || undefined,
+        lat: r.latitude,
+        lon: r.longitude,
+        utcOffsetHours: computeUtcOffsetHours(r.timezone, r.longitude),
+        timezone: r.timezone || '',
+      });
+      if (results.length >= 10) break;
+    }
+
+    res.json({ results });
+  } catch (err) {
+    console.error('[GET /api/calendar/geocode]', err);
+    res.status(500).json({ error: 'Ошибка поиска координат города.' });
+  }
+});
+
 app.get('/api/telegram/download', async (req, res) => {
   try {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
