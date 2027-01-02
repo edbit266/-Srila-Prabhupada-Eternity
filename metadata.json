@@ -1,6 +1,6 @@
 {
   "name": "Шрила Прабхупада Вечность",
   "description": "Офлайн-библиотека книг Шрилы Прабхупады (Бхагавад-гита, все тома Шримад-Бхагаватам), аудио-лекции и киртаны, раздел Лакшми-Нараяна, документы, галерея картинок и история ИСККОН с обновлением по воздуху и через JSON.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

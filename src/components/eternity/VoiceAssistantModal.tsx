@@ -22,7 +22,11 @@ import type { EternityAudioItem, EternityTab, UnifiedSearchHit } from '../../typ
 interface VoiceAssistantModalProps {
   open: boolean;
   onClose: () => void;
-  onNavigateToHit: (tab: EternityTab, targetId: string) => void;
+  onNavigateToHit: (
+    tab: EternityTab,
+    targetId: string,
+    jump?: { chapterNumber?: number; pageNumber?: number }
+  ) => void;
   onSelectTab: (tab: EternityTab) => void;
   onOpenCalendar: () => void;
   onOpenThemes: () => void;
@@ -43,6 +47,9 @@ interface ParsedIntent {
   commandLabel?: string;
   scope: SearchScope;
   query: string;
+  chapterNumber?: number;
+  pageNumber?: number;
+  autoOpen?: boolean;
   autoPlayFirstAudio?: boolean;
 }
 
@@ -67,13 +74,104 @@ interface BrowserSpeechRecognition {
 }
 
 const EXAMPLE_PHRASES = [
-  'Найди книгу Бхагавад-гита',
+  'Найди и открой Бхагавад-гиту, страница 3',
+  'Открой книгу Шримад-Бхагаватам, глава 2',
+  'Найди и включи киртан',
   'Найди мантру Лакшми',
-  'Включи киртан',
   'Найди документ',
-  'Найди историю ИСККОН',
   'Открой календарь',
 ];
+
+const RU_NUMBER_WORDS: Record<string, number> = {
+  один: 1, одна: 1, первую: 1, первой: 1, первая: 1, первый: 1,
+  два: 2, две: 2, вторую: 2, второй: 2, вторая: 2,
+  три: 3, третью: 3, третьей: 3, третья: 3, третий: 3,
+  четыре: 4, четвертую: 4, четвертой: 4, четвертая: 4, четвертый: 4,
+  пять: 5, пятую: 5, пятой: 5, пятая: 5, пятый: 5,
+  шесть: 6, шестую: 6, шестой: 6, шестая: 6,
+  семь: 7, седьмую: 7, седьмой: 7, седьмая: 7,
+  восемь: 8, восьмую: 8, восьмой: 8, восьмая: 8,
+  девять: 9, девятую: 9, девятой: 9, девятая: 9,
+  десять: 10, десятую: 10, десятой: 10, десятая: 10,
+  одиннадцать: 11, одиннадцатую: 11, одиннадцатой: 11,
+  двенадцать: 12, двенадцатую: 12, двенадцатой: 12,
+  тринадцать: 13, четырнадцать: 14, пятнадцать: 15,
+  шестнадцать: 16, семнадцать: 17, восемнадцать: 18,
+  восемнадцатую: 18, восемнадцатой: 18,
+  двадцать: 20, тридцать: 30, сорок: 40, пятьдесят: 50, сто: 100,
+};
+
+function parseRuNumberToken(token: string | undefined): number | undefined {
+  if (!token) return undefined;
+  const clean = token.toLowerCase().replace(/ё/g, 'е').trim();
+  if (/^\d{1,5}$/.test(clean)) {
+    const n = Number(clean);
+    return n > 0 ? n : undefined;
+  }
+  return RU_NUMBER_WORDS[clean];
+}
+
+function extractChapterAndPage(text: string): {
+  cleaned: string;
+  chapterNumber?: number;
+  pageNumber?: number;
+} {
+  let cleaned = text;
+  let pageNumber: number | undefined;
+  let chapterNumber: number | undefined;
+
+  const numWordAlt = `\\d{1,5}|${Object.keys(RU_NUMBER_WORDS).join('|')}`;
+
+  // Match "страница 15", "стр 15", "на 15 странице", "15 страница", "страницу пятую"
+  const pageAfter = new RegExp(`(?:на\\s+)?(?:страниц[ауые]|стр)\\s+(${numWordAlt})(?:\\s+|$)`, 'i');
+  const pageBefore = new RegExp(`(?:на\\s+)?(${numWordAlt})\\s+(?:й|ой|ей)?\\s*(?:страниц[ауые]|стр)(?:\\s+|$)`, 'i');
+
+  const pm1 = cleaned.match(pageAfter);
+  if (pm1) {
+    const parsed = parseRuNumberToken(pm1[1]);
+    if (parsed) {
+      pageNumber = parsed;
+      cleaned = cleaned.replace(pm1[0], ' ');
+    }
+  } else {
+    const pm2 = cleaned.match(pageBefore);
+    if (pm2) {
+      const parsed = parseRuNumberToken(pm2[1]);
+      if (parsed) {
+        pageNumber = parsed;
+        cleaned = cleaned.replace(pm2[0], ' ');
+      }
+    }
+  }
+
+  // Match "глава 3", "главу третью", "3 глава", "песнь 2"
+  const chapAfter = new RegExp(`(?:на\\s+)?(?:глав[ауые]|гл|песн[ьяию]|раздел|част[ьи])\\s+(${numWordAlt})(?:\\s+|$)`, 'i');
+  const chapBefore = new RegExp(`(?:на\\s+)?(${numWordAlt})\\s+(?:й|ой|ей)?\\s*(?:глав[ауые]|гл|песн[ьяию]|раздел|част[ьи])(?:\\s+|$)`, 'i');
+
+  const cm1 = cleaned.match(chapAfter);
+  if (cm1) {
+    const parsed = parseRuNumberToken(cm1[1]);
+    if (parsed) {
+      chapterNumber = parsed;
+      cleaned = cleaned.replace(cm1[0], ' ');
+    }
+  } else {
+    const cm2 = cleaned.match(chapBefore);
+    if (cm2) {
+      const parsed = parseRuNumberToken(cm2[1]);
+      if (parsed) {
+        chapterNumber = parsed;
+        cleaned = cleaned.replace(cm2[0], ' ');
+      }
+    }
+  }
+
+  return {
+    cleaned: cleaned.replace(/\s+/g, ' ').trim(),
+    chapterNumber,
+    pageNumber,
+  };
+}
 
 const SCOPE_LABELS: Record<SearchScope, string> = {
   all: 'Всё',
@@ -89,12 +187,14 @@ function normalizeRu(text: string): string {
   return text
     .toLowerCase()
     .replace(/ё/g, 'е')
+    .replace(/[-–—]/g, ' ')
     .replace(/[«»"'„“.,!?;:()[\]{}]/g, ' ')
+    .replace(/\bбхагават\b/g, 'бхагавад')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-/** Light Russian stemmer to match simple declensions like "бхагавад-гиту" -> "бхагавад-гит". */
+/** Light Russian stemmer to match simple declensions like "бхагавад гиту" -> "бхагавад гит". */
 function stemWordRu(word: string): string {
   if (word.length <= 4) return word;
   return word.replace(/(ами|ями|ого|его|ому|ему|ими|ыми|ою|ею|ия|ию|ие|ей|ой|ая|яя|ую|юю|ом|ем|ах|ях|ов|ев|ы|и|а|я|у|ю|е|о)$/i, '');
@@ -109,8 +209,8 @@ function tokenizeQuery(q: string): string[] {
 function snippetAround(haystack: string, q: string): string {
   const clean = haystack.replace(/\s+/g, ' ').trim();
   if (!clean) return '';
-  const normHay = clean.toLowerCase().replace(/ё/g, 'е');
-  const normQ = q.toLowerCase().replace(/ё/g, 'е').trim();
+  const normHay = clean.toLowerCase().replace(/ё/g, 'е').replace(/[-–—]/g, ' ');
+  const normQ = normalizeRu(q);
   const idx = normQ ? normHay.indexOf(normQ) : -1;
   if (idx < 0) {
     const firstToken = tokenizeQuery(q)[0];
@@ -184,23 +284,31 @@ function parseRussianPhrase(rawPhrase: string): ParsedIntent {
     return { kind: 'command', commandLabel: 'tab:history', scope: 'all', query: '' };
   }
 
-  const autoPlayFirstAudio = /^(включи|сыграй|поставь|запусти|проиграй)\b/.test(stripped);
+  const autoPlayFirstAudio = /(^|\s)(включи|включить|сыграй|поставь|запусти|проиграй|послушать)(\s|$)/.test(stripped);
+  const explicitOpen =
+    /(^|\s)(открой|открыть|зайди|перейди|почитай|прочитай|читать)(\s|$)/.test(stripped) ||
+    /(найди|найти|поищи).*(открой|включи|поставь|запусти|сыграй)/.test(stripped);
 
-  // Strip search/action prefixes
+  // Strip search/action prefixes (including compound phrases like "найди мне и открой")
   stripped = stripped
     .replace(
-      /^(найди мне|найти мне|найди|найти|поищи|поискать|покажи мне|покажи|открой мне|открой|включи мне|включи|сыграй мне|сыграй|поставь мне|поставь|запусти|проиграй|прочитай|ищу|нужна|нужен|нужно|хочу послушать|хочу почитать|где|пожалуйста)\s+/gi,
+      /^(найди мне и открой|найди и открой|найти и открыть|найди мне и включи|найди и включи|найди мне и поставь|найди и поставь|найди мне и покажи|найди и покажи|найди мне|найти мне|найди|найти|поищи|поискать|покажи мне|покажи|открой мне|открой|включи мне|включи|сыграй мне|сыграй|поставь мне|поставь|запусти|проиграй|прочитай|почитай|ищу|нужна|нужен|нужно|хочу послушать|хочу почитать|где|пожалуйста)\s+/gi,
       ''
     )
-    .replace(/\b(пожалуйста|в приложении|у меня|тут|здесь|все|всё)\b/gi, '')
+    .replace(/^(и\s+)?(открой|включи|покажи|поставь|запусти|сыграй)(\s+мне)?\s+/gi, '')
+    .replace(/\b(пожалуйста|в приложении|у меня|тут|здесь|все|всё|сразу|автоматом|мне|ее|её|его)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 
+  // Extract chapter and page numbers (e.g. "страница 15", "на 3 главе")
+  const { cleaned: withoutNums, chapterNumber, pageNumber } = extractChapterAndPage(stripped);
+  stripped = withoutNums;
+
   // Detect optional category keyword
-  let scope: SearchScope = autoPlayFirstAudio ? 'audio' : 'all';
+  let scope: SearchScope = autoPlayFirstAudio ? 'audio' : chapterNumber || pageNumber ? 'books' : 'all';
 
   const categoryRules: Array<{ regex: RegExp; scope: SearchScope }> = [
-    { regex: /^(книг[аиуе]|книжк[аиу]|том|глав[аиу]|писани[ея])\s+/i, scope: 'books' },
+    { regex: /^(книг[аиуе]|книжк[аиу]|том|писани[ея])\s+/i, scope: 'books' },
     { regex: /^(мелоди[юяи]|песн[юяи]|музык[уаи]|аудио|трек|композици[юяи]|запис[ьи])\s+/i, scope: 'audio' },
     { regex: /^(мантр[ауы]|молитв[ауы]|шлок[ауи])\s+/i, scope: 'lakshmi' },
     { regex: /^(документ|файл|пдф|pdf|doc|docx)\s+/i, scope: 'documents' },
@@ -220,15 +328,17 @@ function parseRussianPhrase(rawPhrase: string): ParsedIntent {
   if (scope === 'all' && /^(киртан|бхаджан|лекци)/i.test(stripped)) {
     scope = 'audio';
   }
-  if (scope === 'all' && /^(бхагавад|бхагаватам|гит[ауе]|нектар)/i.test(stripped)) {
-    scope = 'books';
-  }
 
-  // If stripping category left nothing (e.g. "найди документ" or "включи мелодию"), keep empty query to show all items in that category
+  // Also strip trailing bare "страница"/"глава" if left over
+  stripped = stripped.replace(/\b(страниц[ауые]|глав[ауые]|стр|гл|на)\b/gi, '').replace(/\s+/g, ' ').trim();
+
   return {
     kind: 'search',
     scope,
     query: stripped,
+    chapterNumber,
+    pageNumber,
+    autoOpen: explicitOpen || Boolean(chapterNumber || pageNumber),
     autoPlayFirstAudio,
   };
 }
@@ -319,9 +429,13 @@ export function VoiceAssistantModal({
   const [speechError, setSpeechError] = useState<string | null>(null);
   const [speakEnabled, setSpeakEnabled] = useState(true);
   const [speechSupported, setSpeechSupported] = useState(true);
+  const [micPermission, setMicPermission] = useState<'unknown' | 'prompt' | 'granted' | 'denied'>('unknown');
+  const [showPermissionCard, setShowPermissionCard] = useState(false);
+  const [requestingMic, setRequestingMic] = useState(false);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const pendingAutoPlayRef = useRef(false);
+  const textInputRef = useRef<HTMLInputElement | null>(null);
 
   const speak = useCallback(
     (text: string) => {
@@ -351,6 +465,7 @@ export function VoiceAssistantModal({
   useEffect(() => {
     if (!open) {
       stopListening();
+      setShowPermissionCard(false);
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         try {
           window.speechSynthesis.cancel();
@@ -368,6 +483,30 @@ export function VoiceAssistantModal({
     setSpeechSupported(Boolean(w.SpeechRecognition || w.webkitSpeechRecognition));
     setSpeechError(null);
     setInterimText('');
+
+    // Check current microphone permission state when supported
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'microphone' as PermissionName })
+        .then((status) => {
+          setMicPermission(status.state);
+          if (status.state === 'prompt') {
+            setShowPermissionCard(true);
+          } else if (status.state === 'granted') {
+            setShowPermissionCard(false);
+          }
+          status.onchange = () => {
+            setMicPermission(status.state);
+            if (status.state === 'granted') {
+              setShowPermissionCard(false);
+              setSpeechError(null);
+            }
+          };
+        })
+        .catch(() => {
+          setMicPermission('unknown');
+        });
+    }
   }, [open, stopListening]);
 
   const parsedIntent = useMemo<ParsedIntent>(() => {
@@ -570,7 +709,7 @@ export function VoiceAssistantModal({
         }
       }
 
-      pendingAutoPlayRef.current = Boolean(intent.autoPlayFirstAudio);
+      pendingAutoPlayRef.current = Boolean(intent.autoPlayFirstAudio || intent.autoOpen);
       setActivePhrase(cleaned);
       if (intent.query.length >= 2) {
         void recordSearchQuery(intent.query, 0);
@@ -593,7 +732,7 @@ export function VoiceAssistantModal({
     ]
   );
 
-  // Give calm spoken/text feedback after search hits compute
+  // Automatically open book/page/document/mantra or start audio playback on "найди и открой" / "включи" / chapter / page
   useEffect(() => {
     if (!activePhrase.trim() || parsedIntent.kind === 'command') return;
 
@@ -608,15 +747,39 @@ export function VoiceAssistantModal({
     }
 
     if (pendingAutoPlayRef.current) {
-      const firstAudio = allHits.find((h) => h.audioItem)?.audioItem;
       pendingAutoPlayRef.current = false;
-      if (firstAudio) {
-        const audioQueue = allHits.map((h) => h.audioItem).filter(Boolean) as EternityAudioItem[];
-        void playAudioItem(firstAudio, audioQueue.length > 0 ? audioQueue : audioItems);
-        const msg = `Включаю: ${firstAudio.title}`;
-        setAssistantReply(msg);
-        speak(`Включаю ${firstAudio.title}`);
-        onNotify(`Включено: ${firstAudio.title}`);
+      const topHit = allHits[0];
+
+      // Auto-play audio when user asked to play OR when top hit is audio on explicit open
+      if (parsedIntent.autoPlayFirstAudio || (parsedIntent.autoOpen && topHit.audioItem)) {
+        const firstAudio = allHits.find((h) => h.audioItem)?.audioItem;
+        if (firstAudio) {
+          const audioQueue = allHits.map((h) => h.audioItem).filter(Boolean) as EternityAudioItem[];
+          void playAudioItem(firstAudio, audioQueue.length > 0 ? audioQueue : audioItems);
+          const msg = `Включаю: ${firstAudio.title}`;
+          setAssistantReply(msg);
+          speak(`Включаю ${firstAudio.title}`);
+          onNotify(`Включено: ${firstAudio.title}`);
+          return;
+        }
+      }
+
+      // Auto-open book (jumping straight to chapter/page if requested), mantra, doc, photo or history article
+      if (parsedIntent.autoOpen && topHit) {
+        const jump =
+          topHit.tab === 'books' && (parsedIntent.chapterNumber || parsedIntent.pageNumber)
+            ? { chapterNumber: parsedIntent.chapterNumber, pageNumber: parsedIntent.pageNumber }
+            : undefined;
+        const whereLabel = jump?.pageNumber
+          ? `, страница ${jump.pageNumber}`
+          : jump?.chapterNumber
+            ? `, глава ${jump.chapterNumber}`
+            : '';
+        const spokenMsg = `Открываю ${topHit.title}${whereLabel}`;
+        speak(spokenMsg);
+        onNotify(`Открыто: ${topHit.title}${whereLabel}`);
+        onClose();
+        onNavigateToHit(topHit.tab, topHit.targetId, jump);
         return;
       }
     }
@@ -626,8 +789,7 @@ export function VoiceAssistantModal({
     speak(`Найдено: ${allHits.length}`);
   }, [activePhrase, parsedIntent, allHits.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const startListening = () => {
-    setSpeechError(null);
+  const startRecognitionNow = useCallback(() => {
     const w = window as unknown as {
       SpeechRecognition?: new () => BrowserSpeechRecognition;
       webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
@@ -657,6 +819,7 @@ export function VoiceAssistantModal({
       setListening(true);
       setInterimText('');
       setSpeechError(null);
+      setShowPermissionCard(false);
     };
 
     rec.onresult = (event) => {
@@ -675,7 +838,9 @@ export function VoiceAssistantModal({
     rec.onerror = (event) => {
       setListening(false);
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-        setSpeechError('Нет доступа к микрофону. Разрешите доступ в настройках браузера или введите запрос текстом.');
+        setMicPermission('denied');
+        setShowPermissionCard(true);
+        setSpeechError('Доступ к микрофону запрещён. Нажмите «Разрешить» выше.');
       } else if (event.error === 'no-speech') {
         setSpeechError('Речь не распознана. Нажмите на микрофон и скажите запрос чуть громче.');
       } else if (event.error !== 'aborted') {
@@ -698,9 +863,58 @@ export function VoiceAssistantModal({
       setListening(false);
       setSpeechError('Не удалось запустить микрофон. Попробуйте снова.');
     }
+  }, [executePhrase]);
+
+  /** Triggers the real native OS / browser "Allow / Deny" microphone dialog via getUserMedia. */
+  const handleAllowMicrophone = useCallback(async () => {
+    setRequestingMic(true);
+    setSpeechError(null);
+    try {
+      if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        // Immediately stop the probe tracks so SpeechRecognition has exclusive access to the mic
+        stream.getTracks().forEach((track) => track.stop());
+      }
+      setMicPermission('granted');
+      setShowPermissionCard(false);
+      onNotify('Доступ к микрофону разрешён.');
+      startRecognitionNow();
+    } catch {
+      setMicPermission('denied');
+      setShowPermissionCard(true);
+      setSpeechError(
+        'Телефон или браузер заблокировал микрофон. Нажмите «Разрешить» ещё раз или включите микрофон в настройках приложения.'
+      );
+    } finally {
+      setRequestingMic(false);
+    }
+  }, [onNotify, startRecognitionNow]);
+
+  const handleDenyMicrophone = useCallback(() => {
+    setShowPermissionCard(false);
+    setSpeechError(null);
+    textInputRef.current?.focus();
+  }, []);
+
+  const startListening = () => {
+    setSpeechError(null);
+    if (!speechSupported) {
+      setSpeechError('Голосовой ввод не поддерживается в этом браузере. Введите запрос текстом ниже.');
+      return;
+    }
+
+    if (micPermission === 'granted') {
+      startRecognitionNow();
+      return;
+    }
+
+    // Show the clear in-app Allow / Deny card right inside the modal
+    setShowPermissionCard(true);
   };
 
   if (!open) return null;
+
+  const hasResults = Boolean(activePhrase && parsedIntent.kind === 'search');
 
   return (
     <div
@@ -717,22 +931,22 @@ export function VoiceAssistantModal({
         <div className="sm:hidden w-10 h-1.5 bg-rule rounded-full mx-auto mt-3 shrink-0" />
 
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-rule flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="w-10 h-10 rounded-xl bg-saffron-solid text-on-accent inline-flex items-center justify-center shrink-0 shadow-sm">
-              <Mic className="w-5 h-5" />
+        <div className="px-4 sm:px-5 py-3 border-b border-rule flex items-center justify-between gap-2.5 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-9 h-9 rounded-xl bg-saffron-solid text-on-accent inline-flex items-center justify-center shrink-0 shadow-sm">
+              <Mic className="w-4 h-4" />
             </span>
             <div className="min-w-0">
-              <h2 className="font-display text-2xl font-semibold text-ink leading-tight">
+              <h2 className="font-display text-xl sm:text-2xl font-semibold text-ink leading-tight whitespace-nowrap truncate">
                 Голосовой помощник
               </h2>
-              <p className="text-xs text-graphite truncate">
-                Поиск по книгам, аудио, мантрам, файлам, фото и истории
+              <p className="text-[11px] text-graphite truncate">
+                Книги, аудио, мантры, файлы и история
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
               onClick={() => setSpeakEnabled((v) => !v)}
@@ -754,36 +968,92 @@ export function VoiceAssistantModal({
         </div>
 
         {/* Scrollable Body */}
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5">
-          {/* Microphone Hero Control */}
-          <div className="flex flex-col items-center text-center gap-3 pt-1">
-            <div className="relative">
+        <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4">
+          {/* In-app Microphone Allow / Deny Card */}
+          {showPermissionCard && (
+            <div
+              role="alertdialog"
+              aria-label="Запрос доступа к микрофону"
+              className="rounded-2xl border-2 border-saffron/70 bg-paper p-4 shadow-md space-y-3"
+            >
+              <div className="flex items-start gap-3">
+                <span className="w-10 h-10 rounded-xl bg-saffron-solid text-on-accent inline-flex items-center justify-center shrink-0">
+                  <Mic className="w-5 h-5" />
+                </span>
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-sm font-semibold text-ink leading-snug">
+                    Разрешить доступ к микрофону?
+                  </p>
+                  <p className="text-xs text-graphite leading-relaxed">
+                    Нажмите «Разрешить», чтобы искать книги, аудио и мантры голосом прямо в приложении.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleDenyMicrophone}
+                  disabled={requestingMic}
+                  className="h-11 px-3 rounded-xl border border-rule bg-sheet text-sm font-semibold text-ink hover:bg-sand transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  Запретить
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleAllowMicrophone()}
+                  disabled={requestingMic}
+                  className="h-11 px-3 rounded-xl bg-saffron-solid text-on-accent text-sm font-semibold hover:bg-saffron-hover transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {requestingMic ? 'Запрос…' : 'Разрешить'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Microphone Hero Control (compact row when showing search results) */}
+          <div
+            className={
+              hasResults
+                ? 'flex items-center gap-3.5 bg-paper border border-rule rounded-2xl p-3'
+                : 'flex flex-col items-center text-center gap-3 pt-1'
+            }
+          >
+            <div className="relative shrink-0">
               {listening && (
                 <span
                   aria-hidden="true"
-                  className="absolute inset-0 -m-3 rounded-full bg-saffron/25 animate-ping"
+                  className="absolute inset-0 -m-2.5 rounded-full bg-saffron/25 animate-ping"
                 />
               )}
               <button
                 type="button"
                 onClick={listening ? stopListening : startListening}
                 aria-label={listening ? 'Остановить прослушивание' : 'Начать голосовой поиск'}
-                className={`relative w-20 h-20 rounded-full inline-flex items-center justify-center shadow-lg transition-all cursor-pointer ${
+                className={`relative rounded-full inline-flex items-center justify-center shadow-lg transition-all cursor-pointer ${
+                  hasResults ? 'w-14 h-14' : 'w-20 h-20'
+                } ${
                   listening
                     ? 'bg-maroon-solid text-on-accent scale-105'
                     : 'bg-saffron-solid text-on-accent hover:bg-saffron-hover'
                 }`}
               >
-                {listening ? <MicOff className="w-8 h-8" /> : <Mic className="w-8 h-8" />}
+                {listening ? (
+                  <MicOff className={hasResults ? 'w-6 h-6' : 'w-8 h-8'} />
+                ) : (
+                  <Mic className={hasResults ? 'w-6 h-6' : 'w-8 h-8'} />
+                )}
               </button>
             </div>
 
-            <div className="space-y-1 max-w-md">
-              <p className="text-sm font-semibold text-ink">
+            <div className={hasResults ? 'min-w-0 flex-1 space-y-0.5' : 'space-y-1 max-w-md'}>
+              <p className="text-sm font-semibold text-ink leading-snug">
                 {listening
                   ? 'Слушаю вас… говорите'
                   : speechSupported
-                    ? 'Нажмите на микрофон и скажите запрос'
+                    ? hasResults
+                      ? 'Нажмите микрофон для нового запроса'
+                      : 'Нажмите на микрофон и скажите запрос'
                     : 'Введите запрос в поле ниже'}
               </p>
               {interimText ? (
@@ -792,7 +1062,7 @@ export function VoiceAssistantModal({
                 <p className="text-xs text-graphite">{assistantReply}</p>
               ) : (
                 <p className="text-xs text-graphite">
-                  Например: «Найди мне книгу Бхагавад-гита» или «Включи киртан»
+                  Например: «Найди книгу Бхагавад-гита» или «Включи киртан»
                 </p>
               )}
             </div>
@@ -815,6 +1085,7 @@ export function VoiceAssistantModal({
             <div className="relative flex-1 min-w-0">
               <Search className="w-4 h-4 text-graphite absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                ref={textInputRef}
                 type="text"
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
@@ -898,6 +1169,14 @@ export function VoiceAssistantModal({
                   {allHits.map((hit) => {
                     const Icon = getKindIcon(hit.tab);
                     const isThisPlaying = hit.audioItem && currentAudio?.id === hit.audioItem.id && isPlaying;
+                    const bookJump =
+                      hit.tab === 'books' && (parsedIntent.chapterNumber || parsedIntent.pageNumber)
+                        ? { chapterNumber: parsedIntent.chapterNumber, pageNumber: parsedIntent.pageNumber }
+                        : undefined;
+                    const openHit = () => {
+                      onClose();
+                      onNavigateToHit(hit.tab, hit.targetId, bookJump);
+                    };
                     return (
                       <div
                         key={hit.id}
@@ -909,14 +1188,18 @@ export function VoiceAssistantModal({
 
                         <button
                           type="button"
-                          onClick={() => {
-                            onClose();
-                            onNavigateToHit(hit.tab, hit.targetId);
-                          }}
+                          onClick={openHit}
                           className="flex-1 min-w-0 text-left space-y-0.5 cursor-pointer"
                         >
-                          <p className="text-[11px] text-graphite">
-                            <span className="font-semibold text-saffron">{hit.kindLabel}</span> · {hit.subtitle}
+                          <p className="text-[11px] text-graphite flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-saffron">{hit.kindLabel}</span>
+                            <span>· {hit.subtitle}</span>
+                            {bookJump?.chapterNumber && (
+                              <span className="text-teal font-semibold">· Гл. {bookJump.chapterNumber}</span>
+                            )}
+                            {bookJump?.pageNumber && (
+                              <span className="text-teal font-semibold">· Стр. {bookJump.pageNumber}</span>
+                            )}
                           </p>
                           <p className="text-sm font-semibold text-ink leading-snug">{hit.title}</p>
                           {hit.snippet && (
@@ -924,7 +1207,7 @@ export function VoiceAssistantModal({
                           )}
                         </button>
 
-                        {hit.audioItem && (
+                        {hit.audioItem ? (
                           <button
                             type="button"
                             onClick={() => {
@@ -944,6 +1227,14 @@ export function VoiceAssistantModal({
                           >
                             {isThisPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                             <span className="hidden sm:inline">{isThisPlaying ? 'Пауза' : 'Слушать'}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={openHit}
+                            className="h-9 px-3 rounded-lg bg-sand text-ink hover:bg-saffron-solid hover:text-on-accent inline-flex items-center text-xs font-semibold shrink-0 transition-colors cursor-pointer"
+                          >
+                            Открыть
                           </button>
                         )}
                       </div>

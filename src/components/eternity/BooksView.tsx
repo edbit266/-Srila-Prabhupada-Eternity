@@ -9,6 +9,7 @@ import type { BookSeriesCategory, EternityBookVolume } from '../../types/eternit
 
 interface BooksViewProps {
   openBookId?: string | null;
+  openBookJump?: { chapterNumber?: number; pageNumber?: number; nonce?: number } | null;
   onClearOpenBook?: () => void;
   onNotify: (msg: string) => void;
 }
@@ -24,7 +25,7 @@ const FILTERS: { id: BookFilter; label: string }[] = [
   { id: 'user', label: 'Мои книги' },
 ];
 
-export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewProps) {
+export function BooksView({ openBookId, openBookJump, onClearOpenBook, onNotify }: BooksViewProps) {
   const {
     books,
     bookmarks,
@@ -38,6 +39,7 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
 
   const [filter, setFilter] = useState<BookFilter>('all');
   const [selectedBookId, setSelectedBookId] = useState<string | null>(null);
+  const [activeJump, setActiveJump] = useState<{ chapterNumber?: number; pageNumber?: number; nonce?: number } | null>(null);
 
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [shelfImgFailed, setShelfImgFailed] = useState(false);
@@ -55,16 +57,19 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
 
   const selectedBook = selectedBookId ? books.find((b) => b.id === selectedBookId) ?? null : null;
 
-  // Sync open request from global search
+  // Sync open request from global search or voice assistant
   useEffect(() => {
     if (!openBookId) return;
     const found = books.find((b) => b.id === openBookId);
     if (found) {
       setSelectedBookId(found.id);
+      if (openBookJump && (openBookJump.chapterNumber || openBookJump.pageNumber)) {
+        setActiveJump({ ...openBookJump, nonce: openBookJump.nonce ?? Date.now() });
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
     onClearOpenBook?.();
-  }, [openBookId, books, onClearOpenBook]);
+  }, [openBookId, openBookJump, books, onClearOpenBook]);
 
   const sortedBooks = [...books].sort((a, b) => a.order - b.order);
   const visibleBooks = sortedBooks.filter((b) => (filter === 'all' ? true : b.category === filter));
@@ -148,7 +153,12 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
           book={selectedBook}
           isBookmarked={bookmarks.includes(selectedBook.id)}
           initialPosition={readingPositions[selectedBook.id]}
-          onBack={() => setSelectedBookId(null)}
+          jumpRequest={activeJump}
+          onClearJump={() => setActiveJump(null)}
+          onBack={() => {
+            setActiveJump(null);
+            setSelectedBookId(null);
+          }}
           onToggleBookmark={() => void toggleBookmark(selectedBook.id)}
           onSavePosition={(pos) => void setBookPosition(selectedBook.id, pos, selectedBook.chapters.length)}
           onMarkFinished={() => {

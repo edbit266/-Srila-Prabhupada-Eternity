@@ -37,7 +37,13 @@ function EternityShell() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [audioPlayerOpen, setAudioPlayerOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [pendingTarget, setPendingTarget] = useState<{ tab: EternityTab; id: string } | null>(null);
+  const [pendingTarget, setPendingTarget] = useState<{
+    tab: EternityTab;
+    id: string;
+    chapterNumber?: number;
+    pageNumber?: number;
+    nonce?: number;
+  } | null>(null);
 
   const touchStartXRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
@@ -57,8 +63,18 @@ function EternityShell() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleNavigateToHit = (tab: EternityTab, targetId: string) => {
-    setPendingTarget({ tab, id: targetId });
+  const handleNavigateToHit = (
+    tab: EternityTab,
+    targetId: string,
+    jump?: { chapterNumber?: number; pageNumber?: number }
+  ) => {
+    setPendingTarget({
+      tab,
+      id: targetId,
+      chapterNumber: jump?.chapterNumber,
+      pageNumber: jump?.pageNumber,
+      nonce: Date.now(),
+    });
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -129,6 +145,15 @@ function EternityShell() {
             {activeTab === 'books' && (
               <BooksView
                 openBookId={activeHighlight}
+                openBookJump={
+                  pendingTarget && pendingTarget.tab === 'books' && (pendingTarget.chapterNumber || pendingTarget.pageNumber)
+                    ? {
+                        chapterNumber: pendingTarget.chapterNumber,
+                        pageNumber: pendingTarget.pageNumber,
+                        nonce: pendingTarget.nonce,
+                      }
+                    : null
+                }
                 onClearOpenBook={() => setPendingTarget(null)}
                 onNotify={notify}
               />

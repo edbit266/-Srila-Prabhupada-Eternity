@@ -38,6 +38,8 @@ interface BookReaderProps {
   book: EternityBookVolume;
   isBookmarked: boolean;
   initialPosition?: ReadingPosition;
+  jumpRequest?: { chapterNumber?: number; pageNumber?: number; nonce?: number } | null;
+  onClearJump?: () => void;
   onBack: () => void;
   onToggleBookmark: () => void;
   onSavePosition: (pos: ReadingPosition) => void;
@@ -124,6 +126,8 @@ export function BookReader({
   book,
   isBookmarked,
   initialPosition,
+  jumpRequest,
+  onClearJump,
   onBack,
   onToggleBookmark,
   onSavePosition,
@@ -251,6 +255,70 @@ export function BookReader({
     if (isRawPdfView) return;
     savePositionRef.current({ chapterIdx, pageIdx: clampedPageIdx });
   }, [book.id, chapterIdx, clampedPageIdx, isRawPdfView]);
+
+  // Jump directly to chapter/page when requested by Voice Assistant
+  const lastJumpNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!jumpRequest) return;
+    if (jumpRequest.nonce && lastJumpNonceRef.current === jumpRequest.nonce) return;
+    if (!jumpRequest.chapterNumber && !jumpRequest.pageNumber) return;
+
+    lastJumpNonceRef.current = jumpRequest.nonce ?? Date.now();
+
+    if (jumpRequest.pageNumber && book.fileFormat === 'pdf' && book.hasLocalBlob && isRawPdfView) {
+      const targetPdfPage = Math.max(1, jumpRequest.pageNumber);
+      setPdfTargetPage({ page: targetPdfPage, nonce: Date.now() });
+      onNotify(`Переход на страницу ${targetPdfPage}.`);
+      onClearJump?.();
+      return;
+    }
+
+    if (jumpRequest.chapterNumber) {
+      const num = jumpRequest.chapterNumber;
+      const chapRe = new RegExp(`(?:глава|песнь|раздел|часть)?\\s*\\b${num}\\b`, 'i');
+      const byTitle = book.chapters.findIndex((ch) => chapRe.test(ch.title));
+      const targetChap = byTitle >= 0 ? byTitle : Math.max(0, Math.min(num - 1, book.chapters.length - 1));
+      const chapPages = paginatedChapters[targetChap]?.length ?? 1;
+      const targetPage = jumpRequest.pageNumber
+        ? Math.max(0, Math.min(jumpRequest.pageNumber - 1, chapPages - 1))
+        : 0;
+      setChapterIdx(targetChap);
+      setPageIdx(targetPage);
+      if (book.fileFormat === 'pdf' && book.hasLocalBlob && jumpRequest.pageNumber) {
+        setPdfTargetPage({ page: Math.max(1, jumpRequest.pageNumber), nonce: Date.now() });
+      }
+      onNotify(
+        jumpRequest.pageNumber
+          ? `Открыто: ${book.chapters[targetChap]?.title || `раздел ${targetChap + 1}`}, стр. ${targetPage + 1}.`
+          : `Открыта глава: ${book.chapters[targetChap]?.title || `раздел ${targetChap + 1}`}.`
+      );
+      onClearJump?.();
+      return;
+    }
+
+    if (jumpRequest.pageNumber) {
+      const requestedGlobal = Math.max(1, jumpRequest.pageNumber);
+      let acc = 0;
+      let targetChap = paginatedChapters.length - 1;
+      let targetPage = Math.max(0, (paginatedChapters[targetChap]?.length ?? 1) - 1);
+      for (let i = 0; i < paginatedChapters.length; i += 1) {
+        const len = paginatedChapters[i]?.length ?? 0;
+        if (requestedGlobal <= acc + len) {
+          targetChap = i;
+          targetPage = Math.max(0, requestedGlobal - acc - 1);
+          break;
+        }
+        acc += len;
+      }
+      setChapterIdx(targetChap);
+      setPageIdx(targetPage);
+      if (book.fileFormat === 'pdf' && book.hasLocalBlob) {
+        setPdfTargetPage({ page: requestedGlobal, nonce: Date.now() });
+      }
+      onNotify(`Открыта страница ${Math.min(requestedGlobal, Math.max(1, totalBookPages))}.`);
+      onClearJump?.();
+    }
+  }, [jumpRequest, book.id, book.fileFormat, book.hasLocalBlob, book.chapters, isRawPdfView, paginatedChapters, totalBookPages, onClearJump, onNotify]);
 
   // Load PDF blob if applicable
   useEffect(() => {
