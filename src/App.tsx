@@ -16,6 +16,7 @@ import { BottomDockNav } from './components/eternity/BottomDockNav';
 import { UpdateModal } from './components/eternity/UpdateModal';
 import { GreetingAudioManager } from './components/eternity/GreetingAudioManager';
 import { FullscreenAudioPlayer } from './components/eternity/FullscreenAudioPlayer';
+import { ThemesModal } from './components/eternity/ThemesModal';
 import { EternityProvider, useEternity } from './context/EternityContext';
 import type { EternityTab } from './types/eternity';
 
@@ -23,6 +24,7 @@ function EternityShell() {
   const { ready, currentAudio } = useEternity();
   const [activeTab, setActiveTab] = useState<EternityTab>('home');
   const [updateOpen, setUpdateOpen] = useState(false);
+  const [themesOpen, setThemesOpen] = useState(false);
   const [audioPlayerOpen, setAudioPlayerOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [pendingTarget, setPendingTarget] = useState<{ tab: EternityTab; id: string } | null>(null);
@@ -88,6 +90,7 @@ function EternityShell() {
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
         onOpenUpdates={() => setUpdateOpen(true)}
+        onOpenThemes={() => setThemesOpen(true)}
       />
       <OfflineBanner />
 
@@ -165,6 +168,7 @@ function EternityShell() {
         onNavigateToHit={handleNavigateToHit}
       />
       <UpdateModal open={updateOpen} onClose={() => setUpdateOpen(false)} onNotify={notify} />
+      <ThemesModal open={themesOpen} onClose={() => setThemesOpen(false)} onNotify={notify} />
       <FullscreenAudioPlayer
         open={audioPlayerOpen}
         onClose={() => setAudioPlayerOpen(false)}

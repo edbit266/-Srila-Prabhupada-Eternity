@@ -1,11 +1,14 @@
-import { Heart, LogIn, LogOut, Moon, RefreshCw, Sun } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Heart, LogIn, LogOut, Moon, MoreVertical, Palette, RefreshCw, Sun } from 'lucide-react';
 import { useEternity } from '../context/EternityContext';
+import { getVedicThemeMeta } from '../lib/vedicThemes';
 import type { EternityTab } from '../types/eternity';
 
 interface HeaderProps {
   activeTab: EternityTab;
   onSelectTab: (tab: EternityTab) => void;
   onOpenUpdates: () => void;
+  onOpenThemes: () => void;
 }
 
 const TAB_TITLES: Record<EternityTab, string> = {
@@ -19,31 +22,133 @@ const TAB_TITLES: Record<EternityTab, string> = {
   favorites: 'Избранное и Моя музыка',
 };
 
-export function Header({ activeTab, onSelectTab, onOpenUpdates }: HeaderProps) {
-  const { user, isSigningIn, signIn, signOutUser, theme, toggleTheme, bookmarks, audioItems } = useEternity();
+export function Header({ activeTab, onSelectTab, onOpenUpdates, onOpenThemes }: HeaderProps) {
+  const { user, isSigningIn, signIn, signOutUser, theme, toggleTheme, vedicTheme, bookmarks, audioItems } = useEternity();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
   const favCount =
     bookmarks.length +
     audioItems.filter((a) => a.isUserAdded && !bookmarks.includes(`audio:${a.id}`)).length;
 
+  const currentThemeMeta = getVedicThemeMeta(vedicTheme);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [menuOpen]);
+
   return (
     <header className="sticky top-0 z-30 w-full bg-paper/95 backdrop-blur-md border-b border-rule pt-[env(safe-area-inset-top)]">
-      <div className="max-w-6xl mx-auto h-14 sm:h-16 px-3 sm:px-6 flex items-center justify-between gap-2 min-w-0">
-        <button
-          type="button"
-          onClick={() => onSelectTab('home')}
-          className="flex items-center gap-2 text-left min-w-0 flex-1 overflow-hidden cursor-pointer"
-        >
-          <span className="w-7 h-7 rounded-md bg-saffron-solid text-on-accent inline-flex items-center justify-center shrink-0">
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
-              <path d="M12 3c2.5 3.5 5 5.5 5 9a5 5 0 1 1-10 0c0-3.5 2.5-5.5 5-9Z" />
-              <path d="M12 17v4M8 20c1.3-.8 2.6-1 4-1s2.7.2 4 1" strokeLinecap="round" />
-            </svg>
-          </span>
-          <span className="font-display text-base sm:text-2xl font-semibold tracking-tight text-ink truncate block">
-            <span className="sm:hidden">Прабхупада</span>
-            <span className="hidden sm:inline">Шрила Прабхупада Вечность</span>
-          </span>
-        </button>
+      <div className="max-w-6xl mx-auto h-14 sm:h-16 px-2.5 sm:px-6 flex items-center justify-between gap-2 min-w-0">
+        {/* Left zone: Three-dots menu + Brand */}
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+          <div ref={menuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-label="Открыть меню"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              title="Меню"
+              className={`w-10 h-10 sm:w-9 sm:h-9 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                menuOpen ? 'bg-saffron-solid text-on-accent' : 'text-ink hover:bg-sand'
+              }`}
+            >
+              <MoreVertical className="w-5 h-5" />
+            </button>
+
+            {menuOpen && (
+              <div
+                role="menu"
+                aria-label="Главное меню"
+                className="absolute left-0 top-full mt-2 w-60 rounded-2xl bg-sheet border border-rule shadow-2xl py-2 z-50 overflow-hidden"
+              >
+                {/* FIRST ITEM: Темы */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenThemes();
+                  }}
+                  className="w-full px-4 py-3 text-left flex items-center gap-3 hover:bg-sand transition-colors cursor-pointer"
+                >
+                  <span className="w-8 h-8 rounded-lg bg-saffron-solid text-on-accent inline-flex items-center justify-center shrink-0">
+                    <Palette className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-ink leading-tight">Темы</p>
+                    <p className="text-[11px] text-graphite truncate mt-0.5">{currentThemeMeta.name}</p>
+                  </div>
+                </button>
+
+                <div className="my-1 border-t border-rule" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onSelectTab('favorites');
+                  }}
+                  className="w-full px-4 py-2.5 text-left flex items-center gap-3 text-sm text-ink hover:bg-sand transition-colors cursor-pointer"
+                >
+                  <Heart className="w-4 h-4 text-maroon shrink-0" />
+                  <span className="truncate">Избранное</span>
+                  {favCount > 0 && (
+                    <span className="ml-auto text-xs font-mono-tabular text-graphite">{favCount}</span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenUpdates();
+                  }}
+                  className="w-full px-4 py-2.5 text-left flex items-center gap-3 text-sm text-ink hover:bg-sand transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4 text-saffron shrink-0" />
+                  <span className="truncate">Копия и обновления</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onSelectTab('home')}
+            className="flex items-center gap-2 text-left min-w-0 overflow-hidden cursor-pointer"
+          >
+            <span className="w-7 h-7 rounded-md bg-saffron-solid text-on-accent inline-flex items-center justify-center shrink-0">
+              <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                <path d="M12 3c2.5 3.5 5 5.5 5 9a5 5 0 1 1-10 0c0-3.5 2.5-5.5 5-9Z" />
+                <path d="M12 17v4M8 20c1.3-.8 2.6-1 4-1s2.7.2 4 1" strokeLinecap="round" />
+              </svg>
+            </span>
+            <span className="font-display text-base sm:text-2xl font-semibold tracking-tight text-ink truncate block">
+              <span className="sm:hidden">Прабхупада</span>
+              <span className="hidden sm:inline">Шрила Прабхупада Вечность</span>
+            </span>
+          </button>
+        </div>
 
         <span className="hidden lg:inline-block text-xs uppercase tracking-[0.14em] text-graphite whitespace-nowrap shrink-0">
           {TAB_TITLES[activeTab]}

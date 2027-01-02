@@ -1,47 +1,228 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-display: "Cormorant Garamond", Georgia, serif;
   --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
-  --color-paper: #FBF7EE;
-  --color-sheet: #FFFDFA;
-  --color-sand: #F2E9D8;
-  --color-rule: #E2D5BE;
-  --color-ink: #201B16;
-  --color-graphite: #5E5346;
-  --color-saffron: #8C3D18;
-  --color-saffron-solid: #8C3D18;
-  --color-saffron-hover: #723012;
-  --color-maroon: #5B2333;
-  --color-maroon-solid: #5B2333;
-  --color-teal: #1D4B44;
-  --color-teal-solid: #1D4B44;
+  --color-paper: #FBF5E8;
+  --color-sheet: #FFFDF9;
+  --color-sand: #F3E4CA;
+  --color-rule: #DFC8A2;
+  --color-ink: #241A12;
+  --color-graphite: #614F3D;
+  --color-saffron: #9E3E12;
+  --color-saffron-solid: #A84214;
+  --color-saffron-hover: #84310D;
+  --color-maroon: #6E2038;
+  --color-maroon-solid: #6E2038;
+  --color-teal: #1B554C;
+  --color-teal-solid: #1B554C;
   --color-on-accent: #FBF8F1;
-  --color-player: #201B16;
-  --color-player-border: #3B332A;
-  --color-player-muted: #D6CBB8;
+  --color-player: #231912;
+  --color-player-border: #3F3328;
+  --color-player-muted: #D8CCB8;
+  --glow-a: rgba(224, 152, 62, 0.24);
+  --glow-b: rgba(168, 66, 20, 0.11);
+  --glow-c: rgba(27, 85, 76, 0.08);
+  --mandala-opacity: 0.095;
 }
 
-html.dark {
+/* ── 1. Шрила Прабхупада (Default Light & Dark) ── */
+html.dark,
+html[data-vedic-theme="prabhupada"].dark {
   color-scheme: dark;
-  --color-paper: #14100D;
-  --color-sheet: #1D1813;
-  --color-sand: #28211A;
-  --color-rule: #42362A;
-  --color-ink: #F3ECE0;
-  --color-graphite: #BAAD9A;
-  --color-saffron: #E39558;
-  --color-saffron-solid: #A44B20;
-  --color-saffron-hover: #8E3F19;
-  --color-maroon: #D6869A;
-  --color-maroon-solid: #6E2D40;
-  --color-teal: #6EB9AC;
-  --color-teal-solid: #235B52;
+  --color-paper: #16110D;
+  --color-sheet: #201913;
+  --color-sand: #2C221A;
+  --color-rule: #4A3A2B;
+  --color-ink: #F4EDE0;
+  --color-graphite: #C1B19A;
+  --color-saffron: #EE9A56;
+  --color-saffron-solid: #B54F1E;
+  --color-saffron-hover: #9B4217;
+  --color-maroon: #DF889F;
+  --color-maroon-solid: #7A2E46;
+  --color-teal: #6EC4B5;
+  --color-teal-solid: #1F6055;
   --color-on-accent: #FBF8F1;
-  --color-player: #0F0C09;
-  --color-player-border: #3F3429;
-  --color-player-muted: #CBBFA9;
+  --color-player: #110C09;
+  --color-player-border: #463628;
+  --color-player-muted: #CFC1AA;
+  --glow-a: rgba(235, 148, 72, 0.20);
+  --glow-b: rgba(181, 79, 30, 0.13);
+  --glow-c: rgba(110, 196, 181, 0.08);
+  --mandala-opacity: 0.085;
+}
+
+/* ── 2. Шри Нараяна (Vaikuntha Sapphire & Gold) ── */
+html[data-vedic-theme="narayana"] {
+  --color-paper: #EFF4FB;
+  --color-sheet: #FAFDFE;
+  --color-sand: #DDE8F7;
+  --color-rule: #BDCEE8;
+  --color-ink: #11203B;
+  --color-graphite: #435A7E;
+  --color-saffron: #1B4D9C;
+  --color-saffron-solid: #1B4D9C;
+  --color-saffron-hover: #143B7A;
+  --color-maroon: #9A670E;
+  --color-maroon-solid: #9A670E;
+  --color-teal: #0E6375;
+  --color-teal-solid: #0E6375;
+  --color-on-accent: #F8FBFF;
+  --color-player: #0F1D36;
+  --color-player-border: #2B4066;
+  --color-player-muted: #C2D2EA;
+  --glow-a: rgba(45, 108, 204, 0.18);
+  --glow-b: rgba(196, 145, 42, 0.12);
+  --glow-c: rgba(14, 99, 117, 0.10);
+}
+
+html[data-vedic-theme="narayana"].dark {
+  color-scheme: dark;
+  --color-paper: #0B1220;
+  --color-sheet: #131E33;
+  --color-sand: #1C2B47;
+  --color-rule: #2F456D;
+  --color-ink: #EAF0FA;
+  --color-graphite: #A4B6D4;
+  --color-saffron: #76AEFA;
+  --color-saffron-solid: #2460BD;
+  --color-saffron-hover: #1D4E9C;
+  --color-maroon: #E8B95B;
+  --color-maroon-solid: #8C5F12;
+  --color-teal: #62C9D6;
+  --color-teal-solid: #146A7A;
+  --color-on-accent: #F8FBFF;
+  --color-player: #080E1A;
+  --color-player-border: #283D63;
+  --color-player-muted: #B6C7E3;
+  --glow-a: rgba(86, 146, 240, 0.19);
+  --glow-b: rgba(232, 185, 91, 0.10);
+  --glow-c: rgba(98, 201, 214, 0.08);
+}
+
+/* ── 3. Бхактивинода Тхакур (Emerald Mayapur & Ganga) ── */
+html[data-vedic-theme="thakur"] {
+  --color-paper: #EEF6F1;
+  --color-sheet: #F9FDFA;
+  --color-sand: #D9EBDF;
+  --color-rule: #B4D3BF;
+  --color-ink: #12261C;
+  --color-graphite: #426152;
+  --color-saffron: #17664A;
+  --color-saffron-solid: #17664A;
+  --color-saffron-hover: #104D38;
+  --color-maroon: #8C5314;
+  --color-maroon-solid: #8C5314;
+  --color-teal: #2B5B78;
+  --color-teal-solid: #2B5B78;
+  --color-on-accent: #F6FBF8;
+  --color-player: #0F241B;
+  --color-player-border: #294A3B;
+  --color-player-muted: #C2DBC9;
+  --glow-a: rgba(34, 140, 99, 0.18);
+  --glow-b: rgba(186, 128, 42, 0.11);
+  --glow-c: rgba(43, 91, 120, 0.10);
+}
+
+html[data-vedic-theme="thakur"].dark {
+  color-scheme: dark;
+  --color-paper: #0B1712;
+  --color-sheet: #12241C;
+  --color-sand: #1A3328;
+  --color-rule: #2E5241;
+  --color-ink: #E9F4EE;
+  --color-graphite: #A2C2B2;
+  --color-saffron: #67D3A6;
+  --color-saffron-solid: #1E7A58;
+  --color-saffron-hover: #176146;
+  --color-maroon: #E6AF65;
+  --color-maroon-solid: #855218;
+  --color-teal: #7AB8DB;
+  --color-teal-solid: #295E7E;
+  --color-on-accent: #F6FBF8;
+  --color-player: #07110D;
+  --color-player-border: #284738;
+  --color-player-muted: #B6D4C4;
+  --glow-a: rgba(74, 198, 145, 0.17);
+  --glow-b: rgba(230, 175, 101, 0.10);
+  --glow-c: rgba(122, 184, 219, 0.08);
+}
+
+/* ── 4. Шри Лакшми (Rose Lotus, Ruby & Champagne Gold) ── */
+html[data-vedic-theme="lakshmi"] {
+  --color-paper: #FCF1F2;
+  --color-sheet: #FFFAFB;
+  --color-sand: #F6DCE0;
+  --color-rule: #E4BDC4;
+  --color-ink: #2E141B;
+  --color-graphite: #6E434E;
+  --color-saffron: #A1264D;
+  --color-saffron-solid: #A1264D;
+  --color-saffron-hover: #7E1C3B;
+  --color-maroon: #996312;
+  --color-maroon-solid: #996312;
+  --color-teal: #235E5A;
+  --color-teal-solid: #235E5A;
+  --color-on-accent: #FFF8FA;
+  --color-player: #2B1219;
+  --color-player-border: #522936;
+  --color-player-muted: #E3C1C9;
+  --glow-a: rgba(212, 74, 114, 0.19);
+  --glow-b: rgba(209, 150, 48, 0.14);
+  --glow-c: rgba(35, 94, 90, 0.08);
+}
+
+html[data-vedic-theme="lakshmi"].dark {
+  color-scheme: dark;
+  --color-paper: #1B0D12;
+  --color-sheet: #27141B;
+  --color-sand: #351C25;
+  --color-rule: #57313E;
+  --color-ink: #F8ECF0;
+  --color-graphite: #CFA8B4;
+  --color-saffron: #F08AA8;
+  --color-saffron-solid: #B02F58;
+  --color-saffron-hover: #912447;
+  --color-maroon: #EDC06B;
+  --color-maroon-solid: #8F5E14;
+  --color-teal: #6EC4BC;
+  --color-teal-solid: #23645F;
+  --color-on-accent: #FFF8FA;
+  --color-player: #14090D;
+  --color-player-border: #4D2A36;
+  --color-player-muted: #DBB8C2;
+  --glow-a: rgba(240, 138, 168, 0.18);
+  --glow-b: rgba(237, 192, 107, 0.12);
+  --glow-c: rgba(110, 196, 188, 0.08);
+}
+
+/* ── 5. Вриндаван Ночь (Midnight Indigo, Peacock & Ghee Lamps) ── */
+html[data-vedic-theme="vrindavan"] {
+  color-scheme: dark;
+  --color-paper: #0E1120;
+  --color-sheet: #161B31;
+  --color-sand: #212845;
+  --color-rule: #35406B;
+  --color-ink: #F1F3FA;
+  --color-graphite: #A9B4D4;
+  --color-saffron: #F2A949;
+  --color-saffron-solid: #C9791D;
+  --color-saffron-hover: #AE6616;
+  --color-maroon: #E685A5;
+  --color-maroon-solid: #8E2E54;
+  --color-teal: #57D2C6;
+  --color-teal-solid: #19766F;
+  --color-on-accent: #FFFDF8;
+  --color-player: #090C18;
+  --color-player-border: #2E3963;
+  --color-player-muted: #B9C4E3;
+  --glow-a: rgba(242, 169, 73, 0.16);
+  --glow-b: rgba(87, 210, 198, 0.12);
+  --glow-c: rgba(230, 133, 165, 0.10);
+  --mandala-opacity: 0.09;
 }
 
 @layer base {
@@ -82,14 +263,14 @@ html.dark {
   }
 }
 
-/* Serene Vedic ornamental lotus & sacred-geometry background (Light & Dark) */
+/* Serene Vedic ornamental lotus & sacred-geometry background (adapts to all 5 themes) */
 .vedic-canvas {
   background-color: var(--color-paper);
   background-image:
-    radial-gradient(ellipse 80% 42% at 50% -6%, rgba(217, 155, 78, 0.20), transparent 72%),
-    radial-gradient(circle at 8% 35%, rgba(168, 92, 38, 0.08), transparent 46%),
-    radial-gradient(circle at 92% 68%, rgba(29, 75, 68, 0.07), transparent 48%),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='none' stroke='%239C5425' stroke-opacity='0.095' stroke-width='0.9'%3E%3Cpath d='M90 12 L168 90 L90 168 L12 90 Z'/%3E%3Ccircle cx='90' cy='90' r='34'/%3E%3Ccircle cx='90' cy='90' r='16'/%3E%3Cpath d='M90 40 C98 58 98 70 90 74 C82 70 82 58 90 40 Z'/%3E%3Cpath d='M90 140 C98 122 98 110 90 106 C82 110 82 122 90 140 Z'/%3E%3Cpath d='M40 90 C58 82 70 82 74 90 C70 98 58 98 40 90 Z'/%3E%3Cpath d='M140 90 C122 82 110 82 106 90 C110 98 122 98 140 90 Z'/%3E%3Cpath d='M55 55 C72 60 77 65 79 79 C65 77 60 72 55 55 Z'/%3E%3Cpath d='M125 55 C120 72 115 77 101 79 C103 65 108 60 125 55 Z'/%3E%3Cpath d='M55 125 C60 108 65 103 79 101 C77 115 72 120 55 125 Z'/%3E%3Cpath d='M125 125 C108 120 103 115 101 101 C115 103 120 108 125 125 Z'/%3E%3Ccircle cx='90' cy='90' r='3.5' fill='%239C5425' fill-opacity='0.11'/%3E%3Ccircle cx='0' cy='0' r='16'/%3E%3Ccircle cx='180' cy='0' r='16'/%3E%3Ccircle cx='0' cy='180' r='16'/%3E%3Ccircle cx='180' cy='180' r='16'/%3E%3C/g%3E%3C/svg%3E");
+    radial-gradient(ellipse 84% 46% at 50% -6%, var(--glow-a), transparent 72%),
+    radial-gradient(circle at 8% 35%, var(--glow-b), transparent 46%),
+    radial-gradient(circle at 92% 68%, var(--glow-c), transparent 48%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='none' stroke='%23886644' stroke-opacity='0.09' stroke-width='0.9'%3E%3Cpath d='M90 12 L168 90 L90 168 L12 90 Z'/%3E%3Ccircle cx='90' cy='90' r='34'/%3E%3Ccircle cx='90' cy='90' r='16'/%3E%3Cpath d='M90 40 C98 58 98 70 90 74 C82 70 82 58 90 40 Z'/%3E%3Cpath d='M90 140 C98 122 98 110 90 106 C82 110 82 122 90 140 Z'/%3E%3Cpath d='M40 90 C58 82 70 82 74 90 C70 98 58 98 40 90 Z'/%3E%3Cpath d='M140 90 C122 82 110 82 106 90 C110 98 122 98 140 90 Z'/%3E%3Cpath d='M55 55 C72 60 77 65 79 79 C65 77 60 72 55 55 Z'/%3E%3Cpath d='M125 55 C120 72 115 77 101 79 C103 65 108 60 125 55 Z'/%3E%3Cpath d='M55 125 C60 108 65 103 79 101 C77 115 72 120 55 125 Z'/%3E%3Cpath d='M125 125 C108 120 103 115 101 101 C115 103 120 108 125 125 Z'/%3E%3Ccircle cx='90' cy='90' r='3.5' fill='%23886644' fill-opacity='0.10'/%3E%3Ccircle cx='0' cy='0' r='16'/%3E%3Ccircle cx='180' cy='0' r='16'/%3E%3Ccircle cx='0' cy='180' r='16'/%3E%3Ccircle cx='180' cy='180' r='16'/%3E%3C/g%3E%3C/svg%3E");
   background-attachment: scroll;
   background-repeat: no-repeat, no-repeat, no-repeat, repeat;
   background-size: auto, auto, auto, 180px 180px;
@@ -101,12 +282,13 @@ html.dark {
   }
 }
 
-html.dark .vedic-canvas {
+html.dark .vedic-canvas,
+html[data-vedic-theme="vrindavan"] .vedic-canvas {
   background-image:
-    radial-gradient(ellipse 80% 42% at 50% -6%, rgba(224, 143, 85, 0.16), transparent 72%),
-    radial-gradient(circle at 10% 38%, rgba(164, 75, 32, 0.10), transparent 48%),
-    radial-gradient(circle at 90% 70%, rgba(110, 185, 172, 0.06), transparent 50%),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='none' stroke='%23E3A15E' stroke-opacity='0.075' stroke-width='0.9'%3E%3Cpath d='M90 12 L168 90 L90 168 L12 90 Z'/%3E%3Ccircle cx='90' cy='90' r='34'/%3E%3Ccircle cx='90' cy='90' r='16'/%3E%3Cpath d='M90 40 C98 58 98 70 90 74 C82 70 82 58 90 40 Z'/%3E%3Cpath d='M90 140 C98 122 98 110 90 106 C82 110 82 122 90 140 Z'/%3E%3Cpath d='M40 90 C58 82 70 82 74 90 C70 98 58 98 40 90 Z'/%3E%3Cpath d='M140 90 C122 82 110 82 106 90 C110 98 122 98 140 90 Z'/%3E%3Cpath d='M55 55 C72 60 77 65 79 79 C65 77 60 72 55 55 Z'/%3E%3Cpath d='M125 55 C120 72 115 77 101 79 C103 65 108 60 125 55 Z'/%3E%3Cpath d='M55 125 C60 108 65 103 79 101 C77 115 72 120 55 125 Z'/%3E%3Cpath d='M125 125 C108 120 103 115 101 101 C115 103 120 108 125 125 Z'/%3E%3Ccircle cx='90' cy='90' r='3.5' fill='%23E3A15E' fill-opacity='0.09'/%3E%3Ccircle cx='0' cy='0' r='16'/%3E%3Ccircle cx='180' cy='0' r='16'/%3E%3Ccircle cx='0' cy='180' r='16'/%3E%3Ccircle cx='180' cy='180' r='16'/%3E%3C/g%3E%3C/svg%3E");
+    radial-gradient(ellipse 84% 46% at 50% -6%, var(--glow-a), transparent 72%),
+    radial-gradient(circle at 10% 38%, var(--glow-b), transparent 48%),
+    radial-gradient(circle at 90% 70%, var(--glow-c), transparent 50%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='none' stroke='%23E3B87E' stroke-opacity='0.075' stroke-width='0.9'%3E%3Cpath d='M90 12 L168 90 L90 168 L12 90 Z'/%3E%3Ccircle cx='90' cy='90' r='34'/%3E%3Ccircle cx='90' cy='90' r='16'/%3E%3Cpath d='M90 40 C98 58 98 70 90 74 C82 70 82 58 90 40 Z'/%3E%3Cpath d='M90 140 C98 122 98 110 90 106 C82 110 82 122 90 140 Z'/%3E%3Cpath d='M40 90 C58 82 70 82 74 90 C70 98 58 98 40 90 Z'/%3E%3Cpath d='M140 90 C122 82 110 82 106 90 C110 98 122 98 140 90 Z'/%3E%3Cpath d='M55 55 C72 60 77 65 79 79 C65 77 60 72 55 55 Z'/%3E%3Cpath d='M125 55 C120 72 115 77 101 79 C103 65 108 60 125 55 Z'/%3E%3Cpath d='M55 125 C60 108 65 103 79 101 C77 115 72 120 55 125 Z'/%3E%3Cpath d='M125 125 C108 120 103 115 101 101 C115 103 120 108 125 125 Z'/%3E%3Ccircle cx='90' cy='90' r='3.5' fill='%23E3B87E' fill-opacity='0.09'/%3E%3Ccircle cx='0' cy='0' r='16'/%3E%3Ccircle cx='180' cy='0' r='16'/%3E%3Ccircle cx='0' cy='180' r='16'/%3E%3Ccircle cx='180' cy='180' r='16'/%3E%3C/g%3E%3C/svg%3E");
 }
 
 .font-display {

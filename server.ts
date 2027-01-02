@@ -152,6 +152,518 @@ app.post('/api/eternity/extract-pdf', async (req, res) => {
   }
 });
 
+// ── Telegram Public Link Inspector & Media Download Proxy (SSRF-Hardened) ──
+
+const TELEGRAM_CHANNEL_RE = /^[a-zA-Z0-9_]{3,64}$/;
+const TELEGRAM_MSG_ID_RE = /^\d{1,12}$/;
+const AUDIO_EXT_RE = /\.(mp3|m4a|wav|ogg|flac|opus|aac)(\?.*)?$/i;
+const BOOK_EXT_RE = /\.(pdf|fb2|epub|txt|md|html|htm|doc|docx|rtf|djvu)(\?.*)?$/i;
+const MAX_TELEGRAM_DOWNLOAD_BYTES = 120 * 1024 * 1024; // 120 MB safety cap
+const MAX_TELEGRAM_HTML_BYTES = 2_500_000;
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/<[^>]*>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&#(\d+);/g, (_m, code) => {
+      const n = Number(code);
+      return Number.isFinite(n) && n >= 32 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      const n = parseInt(hex, 16);
+      return Number.isFinite(n) && n >= 32 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isAllowedTelegramMediaUrl(rawUrl: string): URL | null {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return null;
+    if (u.username || u.password) return null;
+    const host = u.hostname.toLowerCase();
+    // Reject IP literals (IPv4/IPv6) and loopback/private addresses
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':') || host === 'localhost') {
+      return null;
+    }
+    const allowed =
+      host === 't.me' ||
+      host === 'telegram.me' ||
+      host === 'telegram.org' ||
+      host.endsWith('.telegram.org') ||
+      host === 'telesco.pe' ||
+      host.endsWith('.telesco.pe') ||
+      host === 'telegram-cdn.org' ||
+      host.endsWith('.telegram-cdn.org');
+    return allowed ? u : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseTelegramReference(rawInput: string): { channel: string; messageId?: string } | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  // @channel_name
+  if (trimmed.startsWith('@')) {
+    const ch = trimmed.slice(1).split(/[/?#]/)[0];
+    return TELEGRAM_CHANNEL_RE.test(ch) ? { channel: ch } : null;
+  }
+
+  // bare channel handle
+  if (TELEGRAM_CHANNEL_RE.test(trimmed)) {
+    return { channel: trimmed };
+  }
+
+  // tg://resolve?domain=...&post=...
+  if (/^tg:\/\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      const ch = (u.searchParams.get('domain') || '').trim();
+      const post = (u.searchParams.get('post') || '').trim();
+      if (!TELEGRAM_CHANNEL_RE.test(ch)) return null;
+      return TELEGRAM_MSG_ID_RE.test(post) ? { channel: ch, messageId: post } : { channel: ch };
+    } catch {
+      return null;
+    }
+  }
+
+  // https://t.me/... or t.me/...
+  const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const u = new URL(normalized);
+    const host = u.hostname.toLowerCase();
+    if (host !== 't.me' && host !== 'telegram.me' && host !== 'www.t.me') return null;
+
+    const parts = u.pathname.split('/').filter(Boolean);
+    if (parts.length === 0) return null;
+
+    // Skip private invite hashes (+xxx or joinchat/xxx)
+    if (parts[0].startsWith('+') || parts[0].toLowerCase() === 'joinchat') return null;
+
+    let channel = parts[0];
+    let messageId: string | undefined;
+
+    if (channel.toLowerCase() === 's' && parts[1]) {
+      channel = parts[1];
+      if (parts[2] && TELEGRAM_MSG_ID_RE.test(parts[2])) messageId = parts[2];
+    } else if (parts[1] && TELEGRAM_MSG_ID_RE.test(parts[1])) {
+      messageId = parts[1];
+    }
+
+    if (!TELEGRAM_CHANNEL_RE.test(channel)) return null;
+    return { channel, messageId };
+  } catch {
+    return null;
+  }
+}
+
+interface ParsedTelegramItem {
+  id: string;
+  postId: string;
+  postUrl: string;
+  kind: 'audio' | 'document';
+  title: string;
+  performer: string;
+  duration?: string;
+  sizeLabel?: string;
+  fileName: string;
+  mimeType: string;
+  downloadUrl?: string;
+  dateLabel?: string;
+}
+
+function guessMimeFromName(name: string, kind: 'audio' | 'document'): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.m4a')) return 'audio/mp4';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.ogg') || lower.endsWith('.opus')) return 'audio/ogg';
+  if (lower.endsWith('.flac')) return 'audio/flac';
+  if (lower.endsWith('.aac')) return 'audio/aac';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.fb2')) return 'application/x-fictionbook+xml';
+  if (lower.endsWith('.epub')) return 'application/epub+zip';
+  if (lower.endsWith('.txt')) return 'text/plain';
+  if (lower.endsWith('.md')) return 'text/markdown';
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'text/html';
+  if (lower.endsWith('.doc')) return 'application/msword';
+  if (lower.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  return kind === 'audio' ? 'audio/mpeg' : 'application/octet-stream';
+}
+
+function parseTelegramHtml(
+  html: string,
+  channel: string,
+  requestedKind: 'audio' | 'books'
+): { channelTitle: string; items: ParsedTelegramItem[]; nextBefore: number | null; isPrivateOrEmpty: boolean } {
+  const titleMatch =
+    html.match(/class="tgme_channel_info_header_title"[^>]*>([\s\S]*?)<\/div>/i) ||
+    html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i);
+  const channelTitle = titleMatch ? decodeHtmlEntities(titleMatch[1]).replace(/\s*[–—-]\s*Telegram$/i, '').trim() : `@${channel}`;
+
+  const items: ParsedTelegramItem[] = [];
+  const seenIds = new Set<string>();
+  let minPostNum: number | null = null;
+
+  // Split by data-post="channel/123"
+  const postSplit = html.split(/(?=<div[^>]*class="[^"]*tgme_widget_message\s)/i);
+  for (const block of postSplit) {
+    const postMatch = block.match(/data-post="([a-zA-Z0-9_]{3,64}\/\d{1,12})"/i);
+    if (!postMatch) continue;
+    const postId = postMatch[1];
+    const numMatch = postId.match(/\/(\d+)$/);
+    const postNum = numMatch ? Number(numMatch[1]) : null;
+    if (postNum && (minPostNum === null || postNum < minPostNum)) {
+      minPostNum = postNum;
+    }
+
+    const postUrl = `https://t.me/${postId}`;
+    const timeMatch = block.match(/<time[^>]*datetime="([^"]+)"[^>]*>([\s\S]*?)<\/time>/i);
+    const dateLabel = timeMatch ? decodeHtmlEntities(timeMatch[2]) : undefined;
+
+    // 1. Check for embedded audio / voice tags with direct src
+    const audioTagRegex = /<(?:audio|voice)[^>]+src="([^"]+)"[^>]*>/gi;
+    let audioTagMatch: RegExpExecArray | null;
+    const directAudioUrls: string[] = [];
+    while ((audioTagMatch = audioTagRegex.exec(block)) !== null) {
+      const candidate = decodeHtmlEntities(audioTagMatch[1]);
+      if (isAllowedTelegramMediaUrl(candidate)) {
+        directAudioUrls.push(candidate);
+      }
+    }
+
+    // Check for telegram audio widget metadata
+    const audioTitleMatch = block.match(/class="[^"]*tgme_widget_message_audio_title[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+    const audioPerformerMatch = block.match(/class="[^"]*tgme_widget_message_audio_performer[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+    const audioDurationMatch = block.match(/class="[^"]*tgme_widget_message_audio_duration[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+
+    if (audioTitleMatch || directAudioUrls.length > 0) {
+      const rawTitle = audioTitleMatch ? decodeHtmlEntities(audioTitleMatch[1]) : `Аудиозапись #${postNum ?? items.length + 1}`;
+      const performer = audioPerformerMatch ? decodeHtmlEntities(audioPerformerMatch[1]) : channelTitle;
+      const duration = audioDurationMatch ? decodeHtmlEntities(audioDurationMatch[1]) : undefined;
+      const dlUrl = directAudioUrls[0];
+      const safeExt = dlUrl && AUDIO_EXT_RE.test(dlUrl) ? (dlUrl.match(AUDIO_EXT_RE)?.[1] || 'mp3') : 'mp3';
+      const fileName = AUDIO_EXT_RE.test(rawTitle) ? rawTitle : `${rawTitle}.${safeExt}`;
+      const id = `tg-audio-${postId}`;
+      if (requestedKind === 'audio' && !seenIds.has(id)) {
+        seenIds.add(id);
+        items.push({
+          id,
+          postId,
+          postUrl,
+          kind: 'audio',
+          title: rawTitle,
+          performer,
+          duration,
+          fileName,
+          mimeType: guessMimeFromName(fileName, 'audio'),
+          downloadUrl: dlUrl,
+          dateLabel,
+        });
+      }
+    }
+
+    // 2. Check for message documents (can be MP3 audio files OR PDF/FB2/TXT/DOC books)
+    const docMatches = block.split(/(?=class="[^"]*tgme_widget_message_document_wrap)/i).slice(1);
+    docMatches.forEach((docBlock, idx) => {
+      const docTitleMatch = docBlock.match(/class="[^"]*tgme_widget_message_document_title[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+      const docExtraMatch = docBlock.match(/class="[^"]*tgme_widget_message_document_extra[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+      const docHrefMatch = docBlock.match(/<a[^>]+href="(https:\/\/[^"]+)"/i);
+
+      const rawName = docTitleMatch ? decodeHtmlEntities(docTitleMatch[1]) : '';
+      if (!rawName) return;
+
+      const sizeLabel = docExtraMatch ? decodeHtmlEntities(docExtraMatch[1]) : undefined;
+      const candidateHref = docHrefMatch ? decodeHtmlEntities(docHrefMatch[1]) : '';
+      const validDirectUrl =
+        candidateHref &&
+        isAllowedTelegramMediaUrl(candidateHref) &&
+        !/^https?:\/\/(?:www\.)?(?:t\.me|telegram\.me)\/[a-zA-Z0-9_]+\/\d+(?:\?|$)/i.test(candidateHref)
+          ? candidateHref
+          : undefined;
+
+      const isAudioDoc = AUDIO_EXT_RE.test(rawName);
+      const isBookDoc = BOOK_EXT_RE.test(rawName);
+
+      if (requestedKind === 'audio' && isAudioDoc) {
+        const id = `tg-doc-audio-${postId}-${idx}`;
+        if (!seenIds.has(id)) {
+          seenIds.add(id);
+          items.push({
+            id,
+            postId,
+            postUrl,
+            kind: 'audio',
+            title: rawName.replace(/\.[a-z0-9]{2,5}$/i, ''),
+            performer: channelTitle,
+            sizeLabel,
+            fileName: rawName,
+            mimeType: guessMimeFromName(rawName, 'audio'),
+            downloadUrl: validDirectUrl,
+            dateLabel,
+          });
+        }
+      } else if (requestedKind === 'books' && (isBookDoc || !isAudioDoc)) {
+        const id = `tg-doc-book-${postId}-${idx}`;
+        if (!seenIds.has(id)) {
+          seenIds.add(id);
+          items.push({
+            id,
+            postId,
+            postUrl,
+            kind: 'document',
+            title: rawName.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_]+/g, ' '),
+            performer: channelTitle,
+            sizeLabel,
+            fileName: rawName,
+            mimeType: guessMimeFromName(rawName, 'document'),
+            downloadUrl: validDirectUrl,
+            dateLabel,
+          });
+        }
+      }
+    });
+
+    // 3. Also look for direct download links inside message text (e.g. direct .mp3 / .pdf links on Telegram CDN)
+    const linkRe = /<a[^>]+href="(https:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    let linkMatch: RegExpExecArray | null;
+    while ((linkMatch = linkRe.exec(block)) !== null) {
+      const href = decodeHtmlEntities(linkMatch[1]);
+      if (!isAllowedTelegramMediaUrl(href)) continue;
+      if (requestedKind === 'audio' && AUDIO_EXT_RE.test(href)) {
+        const label = decodeHtmlEntities(linkMatch[2]) || path.basename(new URL(href).pathname) || 'Аудиофайл.mp3';
+        const id = `tg-link-audio-${postId}-${href.slice(-12)}`;
+        if (!seenIds.has(id)) {
+          seenIds.add(id);
+          items.push({
+            id,
+            postId,
+            postUrl,
+            kind: 'audio',
+            title: label.replace(/\.[a-z0-9]{2,5}$/i, ''),
+            performer: channelTitle,
+            fileName: AUDIO_EXT_RE.test(label) ? label : `${label}.mp3`,
+            mimeType: guessMimeFromName(href, 'audio'),
+            downloadUrl: href,
+            dateLabel,
+          });
+        }
+      } else if (requestedKind === 'books' && BOOK_EXT_RE.test(href)) {
+        const label = decodeHtmlEntities(linkMatch[2]) || path.basename(new URL(href).pathname) || 'Книга.pdf';
+        const id = `tg-link-book-${postId}-${href.slice(-12)}`;
+        if (!seenIds.has(id)) {
+          seenIds.add(id);
+          items.push({
+            id,
+            postId,
+            postUrl,
+            kind: 'document',
+            title: label.replace(/\.[a-z0-9]{2,5}$/i, ''),
+            performer: channelTitle,
+            fileName: BOOK_EXT_RE.test(label) ? label : `${label}.pdf`,
+            mimeType: guessMimeFromName(href, 'document'),
+            downloadUrl: href,
+            dateLabel,
+          });
+        }
+      }
+    }
+  }
+
+  const hasMessages = /tgme_widget_message\s/i.test(html);
+  return {
+    channelTitle,
+    items: items.reverse(), // newest first
+    nextBefore: minPostNum && minPostNum > 1 ? minPostNum : null,
+    isPrivateOrEmpty: !hasMessages,
+  };
+}
+
+app.post('/api/telegram/inspect', async (req, res) => {
+  try {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const kind: 'audio' | 'books' = req.body?.kind === 'books' ? 'books' : 'audio';
+    const beforeNum =
+      typeof req.body?.before === 'number' && Number.isInteger(req.body.before) && req.body.before > 0
+        ? req.body.before
+        : undefined;
+
+    if (!rawUrl || rawUrl.length > 400) {
+      res.status(400).json({ error: 'Укажите корректную ссылку на Telegram-канал или сообщение.' });
+      return;
+    }
+
+    const parsed = parseTelegramReference(rawUrl);
+    if (!parsed) {
+      res.status(400).json({
+        error: 'Поддерживаются ссылки на открытые каналы Telegram, например: https://t.me/имя_канала или @имя_канала.',
+      });
+      return;
+    }
+
+    const targetUrl = parsed.messageId
+      ? `https://t.me/${parsed.channel}/${parsed.messageId}?embed=1&mode=tme`
+      : `https://t.me/s/${parsed.channel}${beforeNum ? `?before=${beforeNum}` : ''}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    let response: Response;
+    try {
+      response = await fetch(targetUrl, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.8',
+        },
+        redirect: 'follow',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!response.ok) {
+      res.status(502).json({
+        error: 'Не удалось открыть страницу Telegram. Проверьте ссылку или откройте канал прямо в приложении Telegram.',
+      });
+      return;
+    }
+
+    const rawText = await response.text();
+    const html = rawText.length > MAX_TELEGRAM_HTML_BYTES ? rawText.slice(0, MAX_TELEGRAM_HTML_BYTES) : rawText;
+    const result = parseTelegramHtml(html, parsed.channel, kind);
+
+    res.json({
+      channel: parsed.channel,
+      channelUrl: `https://t.me/${parsed.channel}`,
+      tgDeepLink: parsed.messageId
+        ? `tg://resolve?domain=${parsed.channel}&post=${parsed.messageId}`
+        : `tg://resolve?domain=${parsed.channel}`,
+      channelTitle: result.channelTitle,
+      items: result.items,
+      nextBefore: parsed.messageId ? null : result.nextBefore,
+      isPrivateOrEmpty: result.isPrivateOrEmpty,
+    });
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    console.error('[POST /api/telegram/inspect]', err);
+    res.status(isAbort ? 504 : 500).json({
+      error: isAbort
+        ? 'Telegram не ответил вовремя. Попробуйте ещё раз или откройте ссылку в приложении Telegram.'
+        : 'Не удалось прочитать Telegram-ссылку. Попробуйте снова.',
+    });
+  }
+});
+
+app.get('/api/telegram/download', async (req, res) => {
+  try {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const requestedName = typeof req.query.filename === 'string' ? req.query.filename.trim() : 'file';
+
+    let currentUrl = isAllowedTelegramMediaUrl(rawUrl);
+    if (!currentUrl) {
+      res.status(400).json({ error: 'Разрешено скачивание только с проверенных серверов Telegram.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+    let response: Response | null = null;
+    try {
+      for (let hops = 0; hops < 4; hops += 1) {
+        const resp = await fetch(currentUrl.toString(), {
+          signal: controller.signal,
+          redirect: 'manual',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
+          },
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const location = resp.headers.get('location');
+          if (!location) break;
+          const next = isAllowedTelegramMediaUrl(new URL(location, currentUrl).toString());
+          if (!next) {
+            res.status(403).json({ error: 'Перенаправление на внешний неразрешённый адрес заблокировано.' });
+            return;
+          }
+          currentUrl = next;
+          continue;
+        }
+        response = resp;
+        break;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!response || !response.ok || !response.body) {
+      res.status(502).json({ error: 'Не удалось скачать файл из Telegram. Сохраните его через приложение Telegram.' });
+      return;
+    }
+
+    const contentLengthHeader = response.headers.get('content-length');
+    const contentLength = contentLengthHeader ? Number(contentLengthHeader) : 0;
+    if (Number.isFinite(contentLength) && contentLength > MAX_TELEGRAM_DOWNLOAD_BYTES) {
+      res.status(413).json({ error: 'Файл больше 120 МБ — откройте его в Telegram и загрузите с телефона.' });
+      return;
+    }
+
+    const contentType = response.headers.get('content-type') || 'application/octet-stream';
+    if (contentType.toLowerCase().includes('text/html')) {
+      res.status(422).json({
+        error: 'Telegram вернул страницу вместо файла. Откройте запись в Telegram, сохраните файл и добавьте его с телефона.',
+      });
+      return;
+    }
+
+    const safeFileName = requestedName
+      .replace(/[/\\?%*:|"<>]/g, '_')
+      .replace(/[\r\n]/g, '')
+      .slice(0, 140) || 'telegram-file';
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safeFileName)}`);
+    if (contentLength > 0 && contentLength <= MAX_TELEGRAM_DOWNLOAD_BYTES) {
+      res.setHeader('Content-Length', String(contentLength));
+    }
+
+    const reader = response.body.getReader();
+    let streamed = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      streamed += value.byteLength;
+      if (streamed > MAX_TELEGRAM_DOWNLOAD_BYTES) {
+        await reader.cancel();
+        if (!res.headersSent) {
+          res.status(413).json({ error: 'Размер файла превысил лимит.' });
+        } else {
+          res.end();
+        }
+        return;
+      }
+      res.write(Buffer.from(value));
+    }
+    res.end();
+  } catch (err) {
+    console.error('[GET /api/telegram/download]', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Ошибка загрузки файла из Telegram.' });
+    } else {
+      res.end();
+    }
+  }
+});
+
 async function startServer() {
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');

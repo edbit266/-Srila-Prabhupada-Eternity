@@ -16,6 +16,12 @@ import {
   type DuplicatePromptState,
 } from '../lib/duplicateCheck';
 import { formatBytes } from '../lib/eternityStore';
+import {
+  getVedicThemeMeta,
+  isVedicThemeId,
+  VEDIC_THEME_STORAGE_KEY,
+  type VedicThemeId,
+} from '../lib/vedicThemes';
 import type {
   AudioSection,
   DocumentItem,
@@ -103,6 +109,8 @@ interface EternityContextValue {
 
   theme: 'light' | 'dark';
   toggleTheme: () => void;
+  vedicTheme: VedicThemeId;
+  setVedicTheme: (next: VedicThemeId) => void;
 
   books: EternityBookVolume[];
   audioItems: EternityAudioItem[];
@@ -229,8 +237,20 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [vedicTheme, setVedicThemeState] = useState<VedicThemeId>(() => {
+    try {
+      const saved = localStorage.getItem(VEDIC_THEME_STORAGE_KEY);
+      if (isVedicThemeId(saved)) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'prabhupada';
+  });
+
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
+      const savedVt = localStorage.getItem(VEDIC_THEME_STORAGE_KEY);
+      if (savedVt === 'vrindavan') return 'dark';
       const saved = localStorage.getItem('et_theme');
       if (saved === 'dark' || saved === 'light') return saved;
     } catch {
@@ -240,21 +260,37 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
   });
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    const isDark = vedicTheme === 'vrindavan' || theme === 'dark';
+    document.documentElement.setAttribute('data-vedic-theme', vedicTheme);
+    document.documentElement.classList.toggle('dark', isDark);
     try {
-      localStorage.setItem('et_theme', theme);
+      localStorage.setItem(VEDIC_THEME_STORAGE_KEY, vedicTheme);
+      localStorage.setItem('et_theme', isDark ? 'dark' : 'light');
     } catch {
       // ignore storage errors
     }
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', theme === 'dark' ? '#15120F' : '#8C3D18');
+      const tm = getVedicThemeMeta(vedicTheme);
+      meta.setAttribute('content', isDark ? tm.metaColorDark : tm.metaColorLight);
     }
-  }, [theme]);
+  }, [theme, vedicTheme]);
+
+  const setVedicTheme = useCallback((next: VedicThemeId) => {
+    setVedicThemeState(next);
+    const meta = getVedicThemeMeta(next);
+    setTheme(meta.defaultMode);
+  }, []);
 
   const toggleTheme = useCallback(() => {
+    if (vedicTheme === 'vrindavan') {
+      // Switching out of night-only Vrindavan restores warm Prabhupada light mode
+      setVedicThemeState('prabhupada');
+      setTheme('light');
+      return;
+    }
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  }, []);
+  }, [vedicTheme]);
 
   const [userBooks, setUserBooks] = useState<EternityBookVolume[]>([]);
   const [userAudio, setUserAudio] = useState<EternityAudioItem[]>([]);
@@ -1641,6 +1677,8 @@ export function EternityProvider({ children }: { children: React.ReactNode }) {
         signOutUser,
         theme,
         toggleTheme,
+        vedicTheme,
+        setVedicTheme,
         books,
         audioItems,
         lakshmiTexts,

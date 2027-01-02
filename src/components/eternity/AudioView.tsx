@@ -11,6 +11,7 @@ import {
   Pause,
   Play,
   Plus,
+  Send,
   Trash2,
   Upload,
   X,
@@ -23,6 +24,7 @@ import {
   sortFilesNaturally,
 } from '../../lib/autoSortFiles';
 import { favKey, isFavorited } from '../../lib/favorites';
+import { TelegramImportModal } from './TelegramImportModal';
 import type { AudioSection, EternityAudioItem } from '../../types/eternity';
 
 interface AudioViewProps {
@@ -60,6 +62,7 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
   const [importing, setImporting] = useState(false);
   const [importProgress, setImportProgress] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
+  const [telegramOpen, setTelegramOpen] = useState(false);
   const [addMode, setAddMode] = useState<'file' | 'url'>('file');
 
   // Custom folder creation modal state
@@ -381,6 +384,15 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
 
           <button
             type="button"
+            onClick={() => setTelegramOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#229ED9] text-white rounded-lg hover:opacity-90 cursor-pointer"
+          >
+            <Send className="w-3.5 h-3.5" />
+            Из Telegram
+          </button>
+
+          <button
+            type="button"
             onClick={() => openModalPreset('url')}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-paper border border-rule text-ink rounded-lg hover:bg-sand cursor-pointer"
           >
@@ -439,6 +451,14 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
             >
               <Upload className="w-4 h-4 text-saffron" />
               Выбрать файлы MP3
+            </button>
+            <button
+              type="button"
+              onClick={() => setTelegramOpen(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold bg-[#229ED9] text-white rounded-lg hover:opacity-90 cursor-pointer"
+            >
+              <Send className="w-4 h-4" />
+              Скачать из Telegram
             </button>
           </div>
         </div>
@@ -815,6 +835,26 @@ export function AudioView({ highlightId, onNotify }: AudioViewProps) {
           </div>
         </div>
       )}
+      <TelegramImportModal
+        open={telegramOpen}
+        kind="audio"
+        onClose={() => setTelegramOpen(false)}
+        onNotify={onNotify}
+        onImportFile={async (file, meta) => {
+          const saved = await addUserAudioFile(file, {
+            title: meta.title || cleanTrackTitle(file.name),
+            artistOrSpeaker: meta.authorOrArtist || 'Telegram',
+            series: meta.channelName ? `Telegram · ${meta.channelName}` : 'Моя музыка',
+            section: 'user',
+            description: `Загружено из Telegram (${meta.channelName || 'Telegram'}) · сохранено офлайн.`,
+          });
+          if (saved) {
+            setActiveTab('user');
+            return true;
+          }
+          return false;
+        }}
+      />
     </div>
   );
 }

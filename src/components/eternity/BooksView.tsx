@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, FileText, Heart, Plus, Upload, X } from 'lucide-react';
+import { BookOpen, FileText, Heart, Plus, Send, Upload, X } from 'lucide-react';
 import { useEternity } from '../../context/EternityContext';
 import { parseBookUpload } from '../../lib/eternityFileParser';
 import { favKey, isFavorited } from '../../lib/favorites';
 import { BookReader } from './BookReader';
+import { TelegramImportModal } from './TelegramImportModal';
 import type { BookSeriesCategory, EternityBookVolume } from '../../types/eternity';
 
 interface BooksViewProps {
@@ -43,6 +44,7 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
 
   // Add Book modal
   const [modalOpen, setModalOpen] = useState(false);
+  const [telegramOpen, setTelegramOpen] = useState(false);
   const [addMode, setAddMode] = useState<'file' | 'text'>('file');
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [newTitle, setNewTitle] = useState('');
@@ -212,6 +214,14 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
                   <Upload className="w-4 h-4 text-saffron" />
                   Загрузить свою книгу
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setTelegramOpen(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold bg-[#229ED9] text-white rounded-lg hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                  Из Telegram
+                </button>
               </div>
               <p className="text-xs text-graphite font-mono-tabular">
                 {books.length} томов · {bgCount} Бхагавад-гита · {sbCount} Песен Бхагаватам · {bookmarks.length} в закладках
@@ -292,17 +302,27 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
                 Загрузите любую книгу целиком в формате FB2, PDF, TXT, MD или HTML — она сохранится без обрезки
                 с удобным листанием страниц, оглавлением и поиском по тексту.
               </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setAddMode('file');
-                  setModalOpen(true);
-                }}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover cursor-pointer"
-              >
-                <Upload className="w-4 h-4" />
-                Загрузить книгу
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddMode('file');
+                    setModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-saffron-solid text-on-accent rounded-lg hover:bg-saffron-hover cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  Загрузить книгу
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTelegramOpen(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-[#229ED9] text-white rounded-lg hover:opacity-90 cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                  Из Telegram
+                </button>
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -495,6 +515,33 @@ export function BooksView({ openBookId, onClearOpenBook, onNotify }: BooksViewPr
           </div>
         </div>
       )}
+      <TelegramImportModal
+        open={telegramOpen}
+        kind="books"
+        onClose={() => setTelegramOpen(false)}
+        onNotify={onNotify}
+        onImportFile={async (file, meta) => {
+          try {
+            const { volume, blob } = await parseBookUpload(
+              file,
+              meta.title || file.name.replace(/\.[^.]+$/, ''),
+              meta.authorOrArtist || meta.channelName || 'Telegram'
+            );
+            const saved = await addUserBook(volume, blob);
+            if (!saved) {
+              onNotify('Книга пропущена (дубликат).');
+              return false;
+            }
+            setFilter('user');
+            setSelectedBookId(saved.id);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            return true;
+          } catch {
+            onNotify('Не удалось прочитать этот файл как книгу. Поддерживаются PDF, FB2, TXT, MD, HTML.');
+            return false;
+          }
+        }}
+      />
     </>
   );
 }
